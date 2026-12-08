@@ -1,0 +1,15 @@
+{
+ "format": 1,
+ "releases": [
+  {
+   "body": "小更新。\n\n## 下载和启动\n\n1. 已经是 v1.0.2 及以上的：程序里会弹更新提示，点「更新」就行（也可以在「关于 → 应用更新」里手动检查）。\n2. 新装：这一版只有在线更新清单，没有完整包。先到带 zip 附件的版本 下载 `coco-ww-vX.Y.Z.zip`，解压到**纯英文路径**（例如 `D:\\coco-ww`），双击 `启动 coco-ww.bat`，再在程序里更新到这一版。\n\n附件 `update-manifest.json` 是在线更新用的文件清单，不用下载。\n\n## 更新内容\n\n* （见提交记录）\n\n## ⚠️ 注意\n\n本软件免费开源，如果你是花钱买到的，请立即退款。使用第三方工具有被封号的风险，请了解风险后再使用。\n",
+   "manifest": "manifests/v1.0.11.json",
+   "manifest_ref": "02ab1018bbc00e11787f6cfc1aef4301c0a628f6",
+   "manifest_url": "https://github.com/lihongbin123/coco-ww/releases/download/v1.0.11/update-manifest.json",
+   "prerelease": false,
+   "published_at": "2026-12-08T05:13:47Z",
+   "version": "v1.0.11"
+  }
+ ],
+ "repo": "lihongbin123/coco-ww"
+}
