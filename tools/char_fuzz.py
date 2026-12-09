@@ -26,6 +26,8 @@ from src.task.BaseCombatTask import BaseCombatTask, NotInCombatException  # noqa
 from src.char import BaseChar as base_char_module  # noqa: E402
 from src.char.BaseChar import BaseChar, CharPerformTimeout  # noqa: E402
 from src.char.CharFactory import char_dict, _apply_char_config  # noqa: E402
+# 标准队和「自动打本」的内置队伍共用一份
+from src.endgame.axis_catalog import NATIVE_STANDARD_TEAMS as STANDARD_TEAMS  # noqa: E402
 
 for name in list(logging.root.manager.loggerDict):
     logging.getLogger(name).setLevel(logging.WARNING)
@@ -573,19 +575,6 @@ def run_team(team, seed, seconds, frozen_ratio=0.0):
 def all_native_names():
     names = sorted({v['cls'].__name__ for v in char_dict.values()})
     return names
-
-
-STANDARD_TEAMS = [
-    'Aemeath,Denia,Chisa', 'Aemeath,Linnai,Mornye', 'Hiyuki,Lucilla,Suisui', 'Hiyuki,Lucilla,Chisa',
-    'Cartethyia,Ciaccona,Chisa', 'Augusta,Iuno,ShoreKeeper', 'Galbrena,Lupa,Mornye', 'Hsin,Suoming,ShoreKeeper',
-    'Cantarella,Mornye,Phrolova', 'Cantarella,Douling,Phrolova', 'Changli,Hiyuki,Jinhsi', 'Qingxiao,Denia,Mornye',
-    'Carlotta,Zhezhi,Douling', 'Lucy,Rebecca,ShoreKeeper', 'Lucy,Rebecca,Verina', 'Lucy,Rebecca,Mornye',
-    'Iuno,JingRan,ShoreKeeper', 'Changli,Lupa,Brant', 'Zani,Phoebe,Verina', 'Xigelika,Qiuyuan,ShoreKeeper',
-    'Galbrena,Qiuyuan,ShoreKeeper', 'YangYangSp,Chisa,Suisui', 'Suoming,Sanhua,Verina', 'Cartethyia,Ciaccona,Rover',
-    'Cartethyia,Ciaccona,Youhu', 'Hsin,Douling,Suisui', 'Hsin,Rover,Suisui', 'Hsin,Jinhsi,ShoreKeeper',
-    'Changli,Jinhsi,Verina', 'Chixia,Hiyuki,Youhu', 'Douling,Lucy,Rebecca', 'Camellya,Sanhua,ShoreKeeper',
-    'Jinhsi,Zhezhi,Verina', 'Jiyan,Mortefi,Verina', 'Encore,Sanhua,Baizhi', 'Roccia,Cantarella,Phrolova',
-]
 
 
 def main():

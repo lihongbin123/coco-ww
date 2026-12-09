@@ -1,13 +1,9 @@
 import difflib
 import json
 import re
-import tempfile
 import threading
 from datetime import datetime
 from pathlib import Path
-from urllib.error import HTTPError
-from urllib.parse import quote
-from urllib.request import Request
 
 from PySide6.QtCore import QPointF, Qt, QSize, QUrl, Signal
 from PySide6.QtGui import (
@@ -39,25 +35,17 @@ from src.char.CustomCharLoader import (
     normalize_team, read_builtin_char_code, read_team_char_code, read_team_manifest,
     save_team_code_as_import, switch_all_teams_code_mode, switch_team_code_mode, team_code_state,
 )
-from src.net_ssl import open_url
 from src.char.TeamVariants import (
     activate_variant, add_variant_from_archive, delete_variant, forget_active,
     import_archive_as_active, list_variants,
 )
-
-# coco-ww 的工坊就是这个 GitHub 仓库: codes/ 放队伍 zip, teams.json 是仓库里的 Actions 生成的索引。
-WORKSHOP_REPO = "wk321425/coco-ww-char-code"
-WORKSHOP_BRANCH = "main"
-UPLOAD_TEAM_URL = f"https://github.com/{WORKSHOP_REPO}"
-# 同一份仓库内容的几个入口, 按顺序试。第一个是 GitHub 自己的, 内容最新(几分钟内), 国内常连不上;
-# 后面的 jsDelivr 是尽力而为的备用: 国内能连, 但分支内容最长缓存 12 小时, 它自己回源失败时也会报 404/503。
-WORKSHOP_BASE_URLS = (
-    f"https://raw.githubusercontent.com/{WORKSHOP_REPO}/{WORKSHOP_BRANCH}/",
-    f"https://cdn.jsdelivr.net/gh/{WORKSHOP_REPO}@{WORKSHOP_BRANCH}/",
-    f"https://fastly.jsdelivr.net/gh/{WORKSHOP_REPO}@{WORKSHOP_BRANCH}/",
+from src.char.Workshop import (  # noqa: F401 (fetch_workshop_codes / workshop_team_slug 留着给外面按原名找)
+    WORKSHOP_REPO, download_workshop_archive, fetch_all_workshop_teams, fetch_workshop_codes,
+    team_workshop_members, workshop_code_members, workshop_team_slug,
 )
-WORKSHOP_TIMEOUT = 8
-WORKSHOP_USER_AGENT = "coco-ww"
+
+# 工坊(联网、下载、索引)在 src/char/Workshop.py, 自动打本也用它; 这里按原名字导入
+UPLOAD_TEAM_URL = f"https://github.com/{WORKSHOP_REPO}"
 logger = Logger.get_logger(__name__)
 
 # The team list marks each team with a haloed dot, and both switch buttons wear the
@@ -531,121 +519,6 @@ def team_display_order(names, team=None):
         -sizes.get(name, 0),
         get_english_char_name(str(name).strip()).casefold(),
     ))
-
-
-def workshop_team_slug(team):
-    names = sorted((
-        re.sub(r"[^A-Za-z0-9-]+", "_", get_english_char_name(name)).strip("_")
-        for name in normalize_team(team)
-    ), key=str.casefold)
-    return "_".join(names)
-
-
-def fetch_workshop_file(path, max_bytes):
-    """从工坊仓库取一个文件(path 相对仓库根), 几个入口挨个试; 仓库里没有这个文件返回 None。"""
-    last_error = None
-    quoted = quote(path, safe="/_-.")
-    for index, base in enumerate(WORKSHOP_BASE_URLS):
-        url = base + quoted
-        logger.info(f"char code workshop request: {url}")
-        try:
-            with open_url(Request(url, headers={"User-Agent": WORKSHOP_USER_AGENT}),
-                          timeout=WORKSHOP_TIMEOUT) as response:
-                content = response.read(max_bytes + 1)
-        except HTTPError as error:
-            # 只有 GitHub 自己说 404 才算仓库里没这个文件; 备用入口的 404 多半是它回源失败
-            if error.code == 404 and index == 0:
-                return None
-            logger.warning(f"char code workshop {base} failed: {error}")
-            last_error = error
-            continue
-        except OSError as error:
-            # 连不上、超时、证书问题: 换下一个入口
-            logger.warning(f"char code workshop {base} failed: {error}")
-            last_error = error
-            continue
-        if len(content) > max_bytes:
-            raise ValueError(translate_ui("Workshop response is too large."))
-        return content
-    raise ValueError(f"工坊连不上({last_error})。GitHub 和 jsDelivr 都试过了, 检查网络或开代理后再试。")
-
-
-def fetch_all_workshop_teams():
-    content = fetch_workshop_file("teams.json", 5_000_000)
-    if content is None:
-        return []
-    try:
-        payload = json.loads(content.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ValueError(translate_ui("Workshop returned invalid JSON.")) from error
-    if not isinstance(payload, dict) or not isinstance(payload.get("teams"), list):
-        raise ValueError(translate_ui("Workshop response is invalid."))
-
-    all_codes = []
-    for team_entry in payload["teams"]:
-        if not isinstance(team_entry, dict):
-            continue
-        team_str = team_entry.get("team", "")
-        members = team_entry.get("members", [])
-        codes = team_entry.get("codes", [])
-        for code in codes:
-            if not isinstance(code, dict):
-                continue
-            item = dict(code)
-            if "team" not in item or not item["team"]:
-                item["team"] = team_str
-            if "members" not in item or not item["members"]:
-                item["members"] = members
-            all_codes.append(item)
-
-    return sorted(all_codes, key=lambda code: int(code.get("timestamp") or 0), reverse=True)
-
-
-def fetch_workshop_codes(team):
-    expected_members = sorted((get_english_char_name(name) for name in normalize_team(team)), key=str.casefold)
-    content = fetch_workshop_file(f"teams/{workshop_team_slug(team)}.json", 2_000_000)
-    if content is None:
-        return []
-    try:
-        payload = json.loads(content.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ValueError(translate_ui("Workshop returned invalid JSON.")) from error
-    if not isinstance(payload, dict) or not isinstance(payload.get("codes"), list):
-        raise ValueError(translate_ui("Workshop response is invalid."))
-    members = payload.get("members")
-    if members is not None and sorted(members, key=str.casefold) != expected_members:
-        raise ValueError(translate_ui("Workshop returned a different team."))
-    codes = [code for code in payload["codes"] if isinstance(code, dict)]
-    return sorted(codes, key=lambda code: int(code.get("timestamp") or 0), reverse=True)
-
-
-def workshop_code_members(code):
-    """工坊索引里一条代码的队伍成员(英文显示名, 小写排序), 用来和本地队伍对上号。"""
-    members = code.get("members")
-    if not isinstance(members, list) or not members:
-        members = str(code.get("team") or "").split(",")
-    return sorted(str(member).strip().casefold() for member in members if str(member).strip())
-
-
-def team_workshop_members(team):
-    return sorted(get_english_char_name(name).casefold() for name in normalize_team(team))
-
-
-def download_workshop_archive(code):
-    """下载索引里一条代码的 zip 并拆开校验, 返回 inspect_team_archive 的结果。只做联网和解析, 可以放后台线程。
-
-    只认索引里的文件名, 一律从工坊仓库的 codes/ 下载; 索引里写的下载地址不用,
-    这样索引是旧的、或者是从别的仓库抄来的, 也不会被带去别的站点下载。"""
-    filename = Path(str(code.get("filename") or "")).name
-    if not filename.lower().endswith(".zip"):
-        raise ValueError(translate_ui("Workshop download URL is invalid."))
-    content = fetch_workshop_file(f"codes/{filename}", 20_000_000)
-    if content is None:
-        raise ValueError(f"工坊里找不到 {filename}, 可能刚被删掉或改名, 关掉工坊重新打开再试。")
-    with tempfile.TemporaryDirectory() as temp_dir:
-        archive_path = Path(temp_dir) / filename
-        archive_path.write_bytes(content)
-        return inspect_team_archive(archive_path)
 
 
 def format_workshop_local_time(code, date_only=False):

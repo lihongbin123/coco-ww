@@ -26,3 +26,8 @@ configs/custom_teams/*.backup/
 # 本机的队伍存档和手动备份 (TeamVariants 存档、改轴前的备份), 不进版本库
 /configs/custom_team_variants/
 /team_backup/
+
+# 自动打本: 玩家自己的角色库(有谁、几链)、页面选项、编队时学到的卡面(穿了素材里没有的皮肤)
+/configs/endgame_roster.json
+/configs/EndgameTab.json
+/configs/endgame_heads/

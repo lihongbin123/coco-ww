@@ -1,4 +1,5 @@
 import ast
+import hashlib
 import importlib.util
 import inspect
 import json
@@ -22,6 +23,8 @@ TEAM_CODE_MODE_IMPORT = "import"
 TEAM_CODE_MODE_BUILTIN = "builtin"
 TEAM_CODE_STATE_NONE = "none"
 TEAM_IMPORT_SUFFIX = ".import.py"
+# 打本任务的代码覆盖: 这队这次用内置代码, 不管队伍目录里写了什么(见 load_team_char_class)
+TEAM_CODE_OVERRIDE_BUILTIN = "builtin"
 
 # 队伍代码可以直接 import 的 coco-ww 公共模块。原版 OKWW 没有它们, 分享出去的 zip 得自包含:
 # 导出时把顶层那行 from <模块> import ... 换成模块源码 (前后加标记行); 导入时标记里那段和本地的模块
@@ -513,37 +516,53 @@ def clear_team_char_cache(team=None, char_cls_or_name=None):
         for key in [key for key in _team_class_cache if key[0] == team_key]:
             _team_class_cache.pop(key, None)
     else:
-        _team_class_cache.pop((team_key, _get_class_name(char_cls_or_name)), None)
+        # 键是 (队伍, 类名) 或打本覆盖用的 (队伍, 类名, 目录), 一起清
+        class_name = _get_class_name(char_cls_or_name)
+        for key in [key for key in _team_class_cache if key[0] == team_key and key[1] == class_name]:
+            _team_class_cache.pop(key, None)
     clear_builtin_code_cache()
 
 
-def load_team_char_class(char_cls, team):
+def load_team_char_class(char_cls, team, folder=None):
+    """这队里 char_cls 这个人该用哪个类: 队伍目录里有自定义代码就加载它, 否则内置的。
+
+    folder 是打本任务的代码覆盖(平时不传): 一个目录 = 这次从那里加载(存档里的轮椅版之类),
+    TEAM_CODE_OVERRIDE_BUILTIN = 这次用内置代码。configs/custom_teams 一个文件都不动, 任务结束不传了就恢复。
+    """
     class_names = normalize_team(team)
     if char_cls.__name__ not in class_names:
         return char_cls
-    path = get_custom_team_folder(class_names) / f"{char_cls.__name__}.py"
+    if folder == TEAM_CODE_OVERRIDE_BUILTIN:
+        return char_cls
+    base = Path(folder) if folder else get_custom_team_folder(class_names)
+    path = base / f"{char_cls.__name__}.py"
     if not path.exists():
         return char_cls
     try:
         if path.read_text(encoding="utf-8") == read_builtin_char_code(char_cls):
             return char_cls
-        return _load_team_char_class_from_file(char_cls, class_names, path)
+        return _load_team_char_class_from_file(char_cls, class_names, path, from_override=bool(folder))
     except Exception as e:
         logger.error(f"load team character class failed for {char_cls.__name__}: {e}")
         clear_team_char_cache(class_names, char_cls)
         return char_cls
 
 
-def _load_team_char_class_from_file(char_cls, team, path):
+def _load_team_char_class_from_file(char_cls, team, path, from_override=False):
     team_key = get_team_key(team)
     cache_key = (team_key, char_cls.__name__)
+    module_name = f"coco_ww_team_{team_key}_{char_cls.__name__}"
+    if from_override:
+        # 打本覆盖的目录单独缓存、模块名带目录摘要, 不和生效那份撞;
+        # 前缀 coco_ww_team_<队伍>_ 不变, CharFactory 换类时照样认得是同一支队
+        folder = str(Path(path).parent.resolve())
+        cache_key = (team_key, char_cls.__name__, folder)
+        module_name += "_" + hashlib.md5(folder.encode("utf-8")).hexdigest()[:8]
     stat = path.stat()
     cached = _team_class_cache.get(cache_key)
     if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
         return cached[2]
-    custom_cls = _load_class_from_file(
-        char_cls, path, f"coco_ww_team_{team_key}_{char_cls.__name__}_{stat.st_mtime_ns}"
-    )
+    custom_cls = _load_class_from_file(char_cls, path, f"{module_name}_{stat.st_mtime_ns}")
     _team_class_cache[cache_key] = (stat.st_mtime_ns, stat.st_size, custom_cls)
     return custom_cls
 
