@@ -1,20 +1,25 @@
-"""主页: 背景是玩家自己选的图, 上面两张毛玻璃卡片放最常用的两件事 —— 自动战斗和刷4C。
+"""主页: 背景是玩家自己选的图, 上面两张毛玻璃卡片 —— 左边自动战斗, 右边一次性任务(刷4C、深塔、矩阵、海墟)。
 
 - 右上角的「启动 F9」是整个识别的总开关 (跟其他页运行栏右边那个按钮是同一个);
   自动战斗卡片底下的开关只管自动战斗这一个任务, 不碰总开关
-- 细的设置还在「任务」页, 卡片右上角的齿轮直接跳过去
+- 右卡分四个页签, 一次挑一个开打 (用户 12-09 定的: 三个本开放时间不一样, 不用连打);
+  一次性任务同一时间只跑一个, 跑着的时候再点开始别的会排队。不管从哪儿开跑, 卡片都切到跑着的那个
+- 三个本的页签显示要打哪些层/哪个模式 (自动打本页和任务存的选项) 和上次打的结果 (src/endgame/last_runs.py)
+- 细的设置还在「任务」页 / 「自动打本」页, 卡片右上角的齿轮直接跳过去
 - 运行时顶部有一条状态, 点「详细」或右上角「详细面板」去详细面板 (DashboardTab)
 - 背景图从卡片上沿开始往下渐变成深色, 卡片和队伍像放在图的「地面」上
 
 Qt 的控件做不了 CSS 那种实时 backdrop-filter。这里在尺寸变化时把「背景图 + 底部渐变」合成一张,
 再缩小放大一遍当模糊底; 每张玻璃卡片画自己那块模糊底, 再盖一层半透明深色, 看起来一样。
 """
+import datetime
 import json
 import time
 from pathlib import Path
+from typing import NamedTuple
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFontMetrics, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QFileDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QLabel,
                                QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
@@ -43,6 +48,7 @@ TONE_COLORS = {
 
 CONFIG_NAME = 'HomeTab'
 BG_KEY = 'Background Image'
+PAGE_KEY = 'Onetime Page'  # 右卡停在哪个页签
 BG_FILE_STEM = 'home_background'  # 选的图复制成 configs/home_background.<后缀>, 原图挪走了也不丢
 BG_MAX_SIDE = 3840
 CHAR_HEADS = Path('assets') / 'char_heads'
@@ -59,6 +65,33 @@ LAST_RUN_CACHE_SECONDS = 15
 
 INTERACTION_NAMES = {'SendInput': '前台输入', 'Pynput': '前台输入 (Pynput)', 'PostMessage': '后台输入'}
 NO_TELEPORT = 'No'
+
+
+class OnetimePage(NamedTuple):
+    """右卡的一个页签。"""
+    key: str
+    tab: str  # 页签上的字
+    title: str  # 卡片标题
+    short: str  # 自动战斗卡片上「交给 XX」
+    icon: str
+    start: str  # 开始按钮的字
+    module: str
+    cls: str
+
+
+FARM = 'farm'
+# 三个本的键跟 src/endgame/axis_catalog 的 MODE_* 一样: 自动打本页的页签、上次结果(last_runs)都按它
+ONETIME_PAGES = (
+    OnetimePage(FARM, '刷4C', '刷4C声骸', '刷4C', 'layers', '开始刷', 'src.task.FarmEchoTask', 'FarmEchoTask'),
+    OnetimePage('tower', '深塔', '自动深塔', '自动深塔', 'gamepad', '开始深塔', 'src.task.TowerTask', 'TowerTask'),
+    OnetimePage('matrix', '矩阵', '自动矩阵', '自动矩阵', 'gamepad', '开始矩阵', 'src.task.MatrixTask', 'MatrixTask'),
+    OnetimePage('wastes', '海墟', '自动海墟', '自动海墟', 'gamepad', '开始海墟', 'src.task.WastesTask', 'WastesTask'),
+)
+PAGES = {page.key: page for page in ONETIME_PAGES}
+# 深塔复写到第几层 (planner 的 COPY_TO_3 / COPY_TO_2 / COPY_NONE) -> 要打哪些层
+TOWER_SCOPES = {3: '残响、回音第 4 层 + 深境之塔', 2: '残响、回音 3~4 层 + 深境之塔', 0: '三座塔 12 层'}
+WASTES_ENDLESS = 'endless'  # planner.WASTES_ENDLESS
+TARGET_TEXT_WIDTH = CARD_WIDTH - 36 - 22 - 14 - 8  # 目标框里的字最多这么宽: 卡片边距、框的边距、箭头
 
 
 # --- 纯逻辑 (有单元测试) -------------------------------------------------------------
@@ -153,18 +186,19 @@ def run_view(run_button, hotkey):
     return f'启动{suffix}', 'play', 'accent', True
 
 
-def combat_view(run_button, enabled, in_combat, farm_active):
+def combat_view(run_button, enabled, in_combat, onetime=''):
     """自动战斗卡片标题下的状态: (文字, 色调)。
 
-    enabled 是自动战斗自己的开关; run_button 是总开关 (运行栏按钮) 的状态, 见 run_view。
+    enabled 是自动战斗自己的开关; run_button 是总开关 (运行栏按钮) 的状态, 见 run_view;
+    onetime 是右卡正在跑的任务 (刷4C、自动深塔…), 这时候是它在打。
     """
     if run_button == 'disabled':
         return '被其他程序接管中', 'warning'
     if run_button == 'cancel':
         return '正在启动游戏', 'accent'
     running = run_button == 'pause'
-    if running and farm_active:
-        return '交给刷4C', 'accent'
+    if running and onetime:
+        return f'交给{onetime}', 'accent'
     if not enabled:
         return '已关闭', 'idle'
     if not running:
@@ -174,9 +208,9 @@ def combat_view(run_button, enabled, in_combat, farm_active):
     return '待命 · 进战斗自动开打', 'success'
 
 
-def combat_hint(run_button, enabled, f_start, hotkey, farm_active=False):
-    if farm_active and run_button == 'pause':
-        return '刷4C 进本后自己打，这里不用管'
+def combat_hint(run_button, enabled, f_start, hotkey, onetime=''):
+    if onetime and run_button == 'pause':
+        return f'{onetime}自己会打，这里不用管'
     if not enabled:
         return '打开下面的开关，进战斗就自动打'
     if run_button == 'start':
@@ -202,6 +236,82 @@ def format_number(value):
     if isinstance(value, float):
         return f'{value:.1f}' if value != int(value) else str(int(value))
     return str(value)
+
+
+def _with_mode(title, rehearsal, normal):
+    """副标题: 只编队不开打最要紧(不花疲劳、不开打), 开着就只写它。"""
+    return title, '只编队不开打' if rehearsal else normal
+
+
+def tower_target(copy, only='', rehearsal=False, full=False):
+    """深塔页签的目标框: (标题, 副标题)。copy 是复写到第几层 (0/2/3), only 是自动深塔的「只打这些层」。"""
+    only = str(only or '').strip()
+    title = f'只打 {only}' if only else TOWER_SCOPES.get(copy, TOWER_SCOPES[0])
+    return _with_mode(title, rehearsal, '满印记的层也打' if full else '满印记的层跳过')
+
+
+def matrix_target(sub, stable, max_teams=0, rehearsal=False):
+    """矩阵页签的目标框。stable: 自动打本页勾没勾「打稳态协议」, 没勾只打奇点扩张 (跟 MatrixTask.sub_to_run 一样)。"""
+    title = sub if stable and sub in ('奇点扩张', '稳态协议') else '奇点扩张'
+    try:
+        count = int(max_teams or 0)
+    except (TypeError, ValueError):
+        count = 0
+    return _with_mode(title, rehearsal, f'最多打 {count} 队' if count > 0 else '打到疲劳用完')
+
+
+def level_ranges(levels):
+    """勾了的层号 -> 连着的合成一段: [9, 10, 11] -> '9~11', [1, 3, 4] -> '1、3~4'。"""
+    numbers = sorted({level for level in levels if isinstance(level, int) and not isinstance(level, bool)})
+    parts = []
+    start = None
+    for index, number in enumerate(numbers):
+        start = number if start is None else start
+        if index + 1 == len(numbers) or numbers[index + 1] != number + 1:
+            parts.append(str(number) if start == number else f'{start}~{number}')
+            start = None
+    return '、'.join(parts)
+
+
+def wastes_target(levels, rehearsal=False, skip_maxed=True):
+    """海墟页签的目标框。levels 是自动打本页勾了的层 (1~11 和无尽湍渊)。"""
+    numbers = level_ranges(levels)
+    parts = ([f'{numbers} 层'] if numbers else []) + (['无尽湍渊'] if WASTES_ENDLESS in levels else [])
+    return _with_mode(' + '.join(parts) or '还没勾要打的层', rehearsal, '满分的层跳过' if skip_maxed else '满分的层也打')
+
+
+def days_ago(timestamp, now=None):
+    """按本地日期算: 今天 / 昨天 / N 天前。"""
+    try:
+        then = datetime.date.fromtimestamp(float(timestamp))
+        today = datetime.date.fromtimestamp(time.time() if now is None else now)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return '—'
+    days = (today - then).days
+    if days <= 0:
+        return '今天'
+    return '昨天' if days == 1 else f'{days} 天前'
+
+
+def endgame_stats(mode, record=None, live=None, now=None):
+    """三个本页签底下那两格: ((值, 说明), (值, 说明))。
+
+    live = (打成了几个, 这次排了几个, 已用秒数): 正在打; 不然看 record (last_runs 里这个本上次那条)。
+    矩阵没有排好的总数 (打到疲劳用完), 只记打了几队。
+    """
+    unit = '队数' if mode == 'matrix' else '层数'
+    if live is not None:
+        done, planned, elapsed = live
+        value = f'{done}/{planned}' if planned and mode != 'matrix' else str(done)
+        return (value, f'已打{unit}'), (format_elapsed(elapsed), '已用')
+    if not record:
+        return ('—', f'上次{unit}'), ('—', '上次打的')
+    try:
+        done, total = int(record.get('done') or 0), int(record.get('total') or 0)
+    except (TypeError, ValueError):
+        done, total = 0, 0
+    value = str(done) if mode == 'matrix' or not total else f'{done}/{total}'
+    return (value, f'上次{unit}'), (days_ago(record.get('time'), now), '上次只编队' if record.get('rehearsal') else '上次打的')
 
 
 # --- 小部件 ---------------------------------------------------------------------------
@@ -380,10 +490,13 @@ class _CardHeader(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(10)
-        row.addWidget(_icon_tile(icon_name))
+        self._icon_name = icon_name
+        self.icon_tile = _icon_tile(icon_name)
+        row.addWidget(self.icon_tile)
         text = QVBoxLayout()
         text.setSpacing(2)
-        text.addWidget(_label(title, 16, 700))
+        self.title = _label(title, 16, 700)
+        text.addWidget(self.title)
         status_row = QHBoxLayout()
         status_row.setSpacing(6)
         self.dot = Dot(6)
@@ -398,6 +511,68 @@ class _CardHeader(QWidget):
     def set_status(self, text, tone):
         self.status.setText(text)
         self.dot.set_tone(tone)
+
+    def set_title(self, title, icon_name, settings_tip):
+        """右卡换页签: 标题、图标、齿轮的提示跟着换。"""
+        self.title.setText(title)
+        self.settings_button.setToolTip(settings_tip)
+        if icon_name != self._icon_name:
+            self._icon_name = icon_name
+            self.icon_tile.setPixmap(kit_icon(icon_name, WHITE).pixmap(QSize(18, 18)))
+
+
+SEGMENT_QSS = (
+    f'QPushButton {{ background: transparent; color: {TEXT_SECONDARY}; border: 0; border-radius: 7px; '
+    f'font-family: {FONT_FAMILY}; font-size: 12px; font-weight: 600; padding: 0 4px; }}'
+    'QPushButton:hover { color: #FFFFFF; background: rgba(255, 255, 255, 0.06); }'
+    'QPushButton:checked { color: #FFFFFF; background: rgba(255, 255, 255, 0.18); }')
+
+
+class Segmented(QWidget):
+    """卡片里的一排页签: 点哪个选哪个, 选中的那格亮一点。"""
+
+    changed = Signal(str)
+    HEIGHT = 30
+
+    def __init__(self, items, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(self.HEIGHT)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(3, 3, 3, 3)
+        row.setSpacing(2)
+        self.buttons = {}
+        self._current = None
+        for key, text in items:
+            button = QPushButton(text, self)
+            button.setCheckable(True)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFixedHeight(self.HEIGHT - 6)
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            button.setStyleSheet(SEGMENT_QSS)
+            button.clicked.connect(lambda _=False, k=key: self._on_click(k))
+            row.addWidget(button)
+            self.buttons[key] = button
+
+    @property
+    def current(self):
+        return self._current
+
+    def set_current(self, key):
+        """只换选中的那格, 不发 changed。"""
+        self._current = key
+        for name, button in self.buttons.items():
+            button.setChecked(name == key)
+
+    def _on_click(self, key):
+        self.set_current(key)  # 再点一下选中的那格也别让它弹起来
+        self.changed.emit(key)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 18))
+        painter.drawRoundedRect(QRectF(self.rect()), 10, 10)
 
 
 class SwitchKnob(QWidget):
@@ -482,7 +657,7 @@ class HomeTab(QWidget):
         self.setObjectName('coco_home')
         self.name = '首页'
         self.executor = None
-        self.config = Config(CONFIG_NAME, {BG_KEY: ''})
+        self.config = Config(CONFIG_NAME, {BG_KEY: '', PAGE_KEY: FARM})
         self._image = None  # 原图 (QImage)
         self._scene = None  # 背景图 + 渐变, 按当前尺寸合成好的 (QPixmap)
         self._blurred = None
@@ -493,6 +668,8 @@ class HomeTab(QWidget):
         self._last_run_team = None
         self._last_run_read = 0.0
         self._team_code = (None, '')  # (队伍, 「队伍代码：自定义/内置」), 换队伍才重新比对代码文件
+        self._running_page = None  # 右卡上次看到在跑的页签: 换了 (刚开跑) 就切过去
+        self._last_runs = (-1.0, {})  # (last_runs.json 的修改时间, 内容), 文件变了才重读
 
         self._rebuild_timer = QTimer(self)
         self._rebuild_timer.setSingleShot(True)
@@ -588,9 +765,9 @@ class HomeTab(QWidget):
         cards_row.setContentsMargins(0, 0, 0, 0)
         cards_row.setSpacing(14)
         self.combat_card = self._build_combat_card()
-        self.farm_card = self._build_farm_card()
+        self.onetime_card = self._build_onetime_card()
         cards_row.addWidget(self.combat_card)
-        cards_row.addWidget(self.farm_card)
+        cards_row.addWidget(self.onetime_card)
         root.addWidget(self.bottom)
         self._apply_layout(stacked=False)
         # 卡片那排挪了位置 (队伍名变长、窗口变高), 渐变起点跟着变, 背景要重新合成
@@ -676,20 +853,25 @@ class HomeTab(QWidget):
         column.addWidget(self.combat_toggle)
         return card
 
-    def _build_farm_card(self):
+    def _build_onetime_card(self):
+        """右卡: 刷4C / 深塔 / 矩阵 / 海墟 四个页签, 选哪个下面就是哪个的目标、数字和开始按钮。"""
         card = GlassFrame(self)
         card.setFixedWidth(CARD_WIDTH)
         column = QVBoxLayout(card)
         column.setContentsMargins(18, 18, 18, 18)
         column.setSpacing(12)
-        self.farm_header = _CardHeader('刷4C声骸', 'layers', '刷4C的全部设置')
-        self.farm_header.settings_button.clicked.connect(lambda: self._show_task(self._farm_task()))
-        column.addWidget(self.farm_header)
+        first = ONETIME_PAGES[0]
+        self.onetime_header = _CardHeader(first.title, first.icon, f'{first.short}的全部设置')
+        self.onetime_header.settings_button.clicked.connect(self._open_onetime_settings)
+        column.addWidget(self.onetime_header)
+        self.page_tabs = Segmented([(page.key, page.tab) for page in ONETIME_PAGES])
+        self.page_tabs.set_current(self._stored_page())
+        self.page_tabs.changed.connect(self._on_page_changed)
+        column.addWidget(self.page_tabs)
 
         self.target_button = QPushButton()
         self.target_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.target_button.setFixedHeight(52)
-        self.target_button.setToolTip('换 Boss 或传送方式')
         self.target_button.setStyleSheet(
             'QPushButton { background: rgba(255, 255, 255, 0.08); border: 0; border-radius: 10px; }'
             'QPushButton:hover { background: rgba(255, 255, 255, 0.14); }')
@@ -702,25 +884,24 @@ class HomeTab(QWidget):
         target_text.addWidget(self.target_title)
         target_text.addWidget(self.target_sub)
         target_row.addLayout(target_text, 1)
-        chevron = QLabel()
-        chevron.setPixmap(kit_icon('chevron-down', WHITE).pixmap(QSize(14, 14)))
-        chevron.setStyleSheet('background: transparent;')
-        target_row.addWidget(chevron)
-        for widget in (self.target_title, self.target_sub, chevron):
+        self.target_chevron = QLabel()
+        self.target_chevron.setStyleSheet('background: transparent;')
+        self._chevron = None
+        target_row.addWidget(self.target_chevron)
+        for widget in (self.target_title, self.target_sub, self.target_chevron):
             widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.target_button.clicked.connect(self._open_boss_menu)
+        self.target_button.clicked.connect(self._on_target_clicked)
         column.addWidget(self.target_button)
 
         stats = QHBoxLayout()
         stats.setSpacing(22)
-        self.echo_value, self.echo_caption = self._stat(stats)
-        self.rate_value, self.rate_caption = self._stat(stats)
+        self.stats = [self._stat(stats), self._stat(stats)]
         stats.addStretch(1)
         column.addLayout(stats)
         column.addStretch(1)
-        self.farm_button = _button('开始刷', 'glass', 46, 'play')
-        self.farm_button.clicked.connect(self._on_farm_action)
-        column.addWidget(self.farm_button)
+        self.onetime_button = _button(first.start, 'glass', 46, 'play')
+        self.onetime_button.clicked.connect(self._on_onetime_action)
+        column.addWidget(self.onetime_button)
         return card
 
     @staticmethod
@@ -916,6 +1097,9 @@ class HomeTab(QWidget):
     def _farm_task(self):
         return self._task('src.task.FarmEchoTask', 'FarmEchoTask')
 
+    def _onetime_task(self, page):
+        return self._task(page.module, page.cls)
+
     @staticmethod
     def _run_bar():
         return getattr(getattr(og, 'main_window', None), 'run_bar', None)
@@ -944,8 +1128,8 @@ class HomeTab(QWidget):
             self._refresh_connection()
             self._refresh_run()
             self._refresh_team()
-            farm_active = self._refresh_farm()
-            self._refresh_combat(farm_active)
+            onetime = self._refresh_onetime()
+            self._refresh_combat(onetime)
         except Exception as e:
             logger.error(f'主页刷新出错: {e}')
 
@@ -1028,7 +1212,8 @@ class HomeTab(QWidget):
             self._combat_wanted = None
         return bool(task.enabled)
 
-    def _refresh_combat(self, farm_active):
+    def _refresh_combat(self, onetime):
+        """onetime: 右卡正在跑的任务名 (没有是空的), 这时候是它在打。"""
         task = self._auto_task()
         self.combat_card.setVisible(task is not None)
         if task is None:
@@ -1037,12 +1222,12 @@ class HomeTab(QWidget):
         in_combat = executor is not None and getattr(executor, 'current_task', None) is task
         enabled = self._combat_enabled(task)
         run_button = self._run_button()
-        status, tone = combat_view(run_button, enabled, in_combat, farm_active)
+        status, tone = combat_view(run_button, enabled, in_combat, onetime)
         self.combat_header.set_status(status, tone)
         self.combat_toggle.set_on(enabled)
         f_start_key = getattr(task, 'F_START_KEY', '按 F 开始战斗')
         f_start = bool(task.config.get(f_start_key))
-        self.combat_hint.setText(combat_hint(run_button, enabled, f_start, self._hotkey(), farm_active))
+        self.combat_hint.setText(combat_hint(run_button, enabled, f_start, self._hotkey(), onetime))
         chips = combat_chips(task.config, f_start_key, getattr(task, 'F_DELAY_KEY', 'F 之后等待(秒)'))
         # 一行放不下就从后面往前藏, 不让标签被截掉半个字
         room = CARD_WIDTH - 36
@@ -1054,45 +1239,168 @@ class HomeTab(QWidget):
             if fits:
                 room -= width + self.chip_row.spacing()
         hotkey = self._hotkey()
-        if in_combat and not farm_active:
+        if in_combat and not onetime:
             self.live_title.setText('自动战斗 · 战斗中')
             self.live_detail.setText(f'按 {hotkey} 暂停' if hotkey else '')
             self.live_strip.show()
-        elif not farm_active:
+        elif not onetime:
             self.live_strip.hide()
 
-    def _refresh_farm(self):
-        task = self._farm_task()
-        self.farm_card.setVisible(task is not None)
-        if task is None:
-            return False
+    # --- 右卡: 一次性任务 -------------------------------------------------------------
+
+    def _stored_page(self):
+        key = self.config.get(PAGE_KEY)
+        return key if key in PAGES else FARM
+
+    def _current_page(self):
+        return PAGES.get(self.page_tabs.current) or PAGES[FARM]
+
+    def _select_page(self, key):
+        self.page_tabs.set_current(key)
+        self.config[PAGE_KEY] = key
+
+    def _on_page_changed(self, key):
+        self.config[PAGE_KEY] = key
+        self.refresh()
+
+    def _refresh_onetime(self):
+        """右卡照选中的页签摆好; 返回正在跑的那个的名字 (没有是空的), 给自动战斗卡片和顶上那条用。"""
+        tasks = {page.key: self._onetime_task(page) for page in ONETIME_PAGES}
+        self.onetime_card.setVisible(any(task is not None for task in tasks.values()))
+        for key, button in self.page_tabs.buttons.items():
+            button.setVisible(tasks[key] is not None)
+        if not any(task is not None for task in tasks.values()):
+            return ''
         from ok.ui.qt.tasks.tasks_page import task_active, task_status
-        active = task_active(task)
-        status = task_status(task, self._executor()) if self._executor() is not None else None
+        executor = self._executor()
+        active = [page for page in ONETIME_PAGES if tasks[page.key] is not None and task_active(tasks[page.key])]
+        current = getattr(executor, 'current_task', None)
+        running = next((page for page in active if tasks[page.key] is current), active[0] if active else None)
+        # 刚开跑 (不管是这里、自动打本页还是任务页开的) 就切到它的页签; 跑着的时候还能切去看别的
+        running_key = running.key if running is not None else None
+        if running_key != self._running_page:
+            self._running_page = running_key
+            if running_key is not None and running_key != self.page_tabs.current:
+                self._select_page(running_key)
+        page = self._current_page()
+        if tasks[page.key] is None:  # 存的页签对应的任务没注册: 换成第一个有的
+            page = next(page for page in ONETIME_PAGES if tasks[page.key] is not None)
+            self._select_page(page.key)
+        task = tasks[page.key]
+
+        status = task_status(task, executor) if executor is not None else None
         text, tone = (status[0], 'accent' if status[1] in ('accent', 'success') else status[1]) if status else ('待命', 'idle')
-        self.farm_header.set_status(text, tone)
+        self.onetime_header.set_status(text, tone)
+        tip = f'{page.short}的全部设置' if page.key == FARM else f'去「自动打本」页的{page.tab}页签'
+        self.onetime_header.set_title(page.title, page.icon, tip)
+        is_active = task_active(task)
+        if page.key == FARM:
+            self._show_farm(task, is_active)
+        else:
+            self._show_endgame(page, task, is_active)
+        self.onetime_button.setText('停止' if is_active else page.start)
+        self.onetime_button.setIcon(kit_icon('stop' if is_active else 'play', WHITE))
+        if running is not None:
+            self._show_live(running, tasks[running.key])
+        return running.short if running is not None else ''
+
+    def _set_target(self, title, sub, chevron, tooltip):
+        """目标框: 字太长按框宽截断, 整句放悬停提示。"""
+        full = []
+        for label, text in ((self.target_title, title), (self.target_sub, sub)):
+            label.ensurePolished()  # 字号写在样式表里, 没套上之前 font() 还是默认字号
+            shown = QFontMetrics(label.font()).elidedText(text, Qt.TextElideMode.ElideRight, TARGET_TEXT_WIDTH)
+            label.setText(shown)
+            if shown != text:
+                full.append(text)
+        self.target_button.setToolTip('\n'.join(full + [tooltip]))
+        if chevron != self._chevron:
+            self._chevron = chevron
+            self.target_chevron.setPixmap(kit_icon(chevron, WHITE).pixmap(QSize(14, 14)))
+
+    def _set_stats(self, stats, tooltips=('', '')):
+        for (value_label, caption_label), (value, caption), tooltip in zip(self.stats, stats, tooltips):
+            value_label.setText(value)
+            value_label.setToolTip(tooltip)
+            caption_label.setText(caption)
+
+    def _show_farm(self, task, active):
         title, sub = farm_target(task.config, getattr(task, 'TELEPORT_KEYS', {}), self._tr)
-        self.target_title.setText(title)
-        self.target_sub.setText(sub)
+        self._set_target(title, sub, 'chevron-down', '换 Boss 或传送方式')
         info = getattr(task, 'info', None) or {}
         prefix = '' if active else '上次'
-        self.echo_value.setText(format_number(info.get('Echo Count')))
-        self.echo_caption.setText(f'{prefix}获得声骸')
-        self.rate_value.setText(format_number(info.get('Echo per Hour')))
-        self.rate_caption.setText('每小时声骸')
-        if active:
-            self.farm_button.setText('停止')
-            self.farm_button.setIcon(kit_icon('stop', WHITE))
+        self._set_stats(((format_number(info.get('Echo Count')), f'{prefix}获得声骸'),
+                         (format_number(info.get('Echo per Hour')), '每小时声骸')))
+
+    def _show_endgame(self, page, task, active):
+        title, sub = self._endgame_target(page.key, task)
+        self._set_target(title, sub, 'chevron-right', '去「自动打本」页改')
+        live = None
+        if active and getattr(task, 'running', False):
+            from src.endgame.last_runs import count_done
             started = getattr(task, 'start_time', 0) or 0
-            elapsed = format_elapsed(time.time() - started) if started and task.enabled else ''
-            self.live_title.setText(f'刷4C · 已用 {elapsed}' if elapsed else '刷4C · 准备中')
+            live = (count_done(page.key, getattr(task, 'results', ())), getattr(task, 'planned', 0) or 0,
+                    time.time() - started if started else 0)
+        record = self._read_last_runs().get(page.key)
+        when = ''
+        if live is None and record:
+            try:
+                when = time.strftime('%Y-%m-%d %H:%M', time.localtime(float(record.get('time'))))
+            except (TypeError, ValueError, OverflowError, OSError):
+                when = ''
+        self._set_stats(endgame_stats(page.key, record, live), ('', when))
+
+    def _endgame_settings(self):
+        """自动打本页的选项: 那页开着就用它手里那份 (改了马上有), 不然读存档。"""
+        options = getattr(self._page_widget('EndgameTab'), 'options', None)
+        if options is not None:
+            return options
+        from src.endgame.settings import load_settings
+        return load_settings()
+
+    def _endgame_target(self, mode, task):
+        config = task.config
+        try:
+            from src.endgame.settings import matrix_stable, tower_copy, wastes_level_picks
+            settings = self._endgame_settings()
+        except Exception as e:  # 读不了自动打本的选项也别让主页刷新出错
+            logger.debug(f'主页: 读自动打本选项失败 {e}')
+            return PAGES[mode].title, ''
+        rehearsal = bool(config.get(getattr(task, 'CONFIG_REHEARSAL', '只编队不开打')))
+        if mode == 'tower':
+            return tower_target(tower_copy(settings), config.get(getattr(task, 'CONFIG_ONLY', '只打这些层')),
+                                rehearsal, bool(config.get(getattr(task, 'CONFIG_FULL', '满印记的层也打'))))
+        if mode == 'matrix':
+            return matrix_target(config.get(getattr(task, 'CONFIG_SUB', '打哪个')), matrix_stable(settings),
+                                 config.get(getattr(task, 'CONFIG_MAX', '最多打几队')), rehearsal)
+        return wastes_target(wastes_level_picks(settings), rehearsal,
+                             bool(config.get(getattr(task, 'CONFIG_SKIP_MAXED', '满分的层跳过'), True)))
+
+    def _read_last_runs(self):
+        """三个本上次的结果 (cache/endgame/last_runs.json), 文件改了才重读。"""
+        try:
+            from src.endgame.last_runs import LAST_RUNS_FILE, load_last_runs
+            stamp = LAST_RUNS_FILE.stat().st_mtime if LAST_RUNS_FILE.exists() else None
+            if stamp != self._last_runs[0]:
+                self._last_runs = (stamp, load_last_runs() if stamp is not None else {})
+        except Exception as e:
+            logger.debug(f'主页: 读上次打本结果失败 {e}')
+        return self._last_runs[1]
+
+    def _show_live(self, page, task):
+        """顶上那条: 正在跑的那个一次性任务用了多久、在干嘛。"""
+        started = getattr(task, 'start_time', 0) or 0
+        elapsed = format_elapsed(time.time() - started) if started and task.enabled else ''
+        self.live_title.setText(f'{page.short} · 已用 {elapsed}' if elapsed else f'{page.short} · 准备中')
+        info = getattr(task, 'info', None) or {}
+        if page.key == FARM:
+            title = farm_target(task.config, getattr(task, 'TELEPORT_KEYS', {}), self._tr)[0]
             count = info.get('Echo Count')
-            self.live_detail.setText(title + (f' · 获得 {format_number(count)}' if count not in (None, '') else ''))
-            self.live_strip.show()
+            detail = title + (f' · 获得 {format_number(count)}' if count not in (None, '') else '')
         else:
-            self.farm_button.setText('开始刷')
-            self.farm_button.setIcon(kit_icon('play', WHITE))
-        return active
+            detail = str(info.get(getattr(task, 'name', '')) or '')  # 三个本把正在干嘛写在跟任务同名的那条
+        self.live_detail.setText(detail)
+        self.live_strip.show()
 
     # --- 操作 -----------------------------------------------------------------------
 
@@ -1126,8 +1434,10 @@ class HomeTab(QWidget):
         self.refresh()
         QTimer.singleShot(300, self.refresh)
 
-    def _on_farm_action(self):
-        task = self._farm_task()
+    def _on_onetime_action(self):
+        """右卡的开始/停止: 管选中的这个页签的任务; 别的在跑时开始会排在它后面。"""
+        page = self._current_page()
+        task = self._onetime_task(page)
         if task is None:
             return
         from ok.ui.qt.tasks.tasks_page import start_task, stop_task, task_active
@@ -1137,9 +1447,33 @@ class HomeTab(QWidget):
             else:
                 start_task(task, self)
         except Exception as e:
-            logger.error(f'主页: 刷4C 按钮出错 {e}')
+            logger.error(f'主页: {page.short} 按钮出错 {e}')
             self._toast(str(e), 'danger')
         QTimer.singleShot(200, self.refresh)
+
+    def _on_target_clicked(self):
+        """目标框: 刷4C 弹菜单换 Boss; 三个本跳到自动打本页那个本 (要打哪些层、用谁都在那页改)。"""
+        page = self._current_page()
+        if page.key == FARM:
+            self._open_boss_menu()
+        else:
+            self._open_endgame(page.key)
+
+    def _open_onetime_settings(self):
+        page = self._current_page()
+        if page.key == FARM:
+            self._show_task(self._farm_task())
+        else:
+            self._open_endgame(page.key)
+
+    def _open_endgame(self, mode):
+        page = self._page_widget('EndgameTab')
+        if page is None:
+            return
+        show_mode = getattr(page, 'show_mode', None)
+        if callable(show_mode):
+            show_mode(mode)
+        og.main_window.switch_to(page)
 
     def _open_boss_menu(self):
         task = self._farm_task()
@@ -1178,13 +1512,19 @@ class HomeTab(QWidget):
         if task is not None and window is not None:
             window.show_task(task)
 
-    def _open_page(self, class_name_):
+    @staticmethod
+    def _page_widget(class_name_):
         window = getattr(og, 'main_window', None)
-        pages = getattr(window, '_pages', {}) if window is not None else {}
-        for page in pages.values():
+        pages = getattr(window, '_pages', None) if window is not None else None
+        for page in (pages or {}).values():
             if type(page).__name__ == class_name_:
-                window.switch_to(page)
-                return
+                return page
+        return None
+
+    def _open_page(self, class_name_):
+        page = self._page_widget(class_name_)
+        if page is not None:
+            og.main_window.switch_to(page)
 
     def _toast(self, message, tone='neutral'):
         try:

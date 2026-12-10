@@ -241,9 +241,16 @@ def apply_team_char_classes(task, chars):
         team = normalize_team(builtin_classes)
     except ValueError:
         return chars
-    same_team_prefix = f'coco_ww_team_{get_team_key(team)}_'
+    team_key = get_team_key(team)
+    same_team_prefix = f'coco_ww_team_{team_key}_'
+    # 打本任务的代码覆盖 {队伍键: 存档目录 / 'builtin'}: 临时用轮椅版或内置代码, 不动队伍目录
+    overrides = getattr(task, 'team_code_overrides', None)
+    folder = overrides.get(team_key) if isinstance(overrides, dict) else None
     for index, (char, builtin_cls) in enumerate(zip(chars, builtin_classes)):
-        desired_cls = load_team_char_class(builtin_cls, team)
+        if folder:
+            desired_cls = load_team_char_class(builtin_cls, team, folder)
+        else:
+            desired_cls = load_team_char_class(builtin_cls, team)
         if type(char) is desired_cls:
             continue
         replacement = desired_cls(

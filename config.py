@@ -10,7 +10,7 @@ from src.task.process_feature import process_feature
 from src.task.task_icons import task_icon
 
 # coco-ww 自己的版本号; 程序底子是上游 ok-wuthering-waves v3.8.0 (ok-script 3.0.5b7), 之后的角色和功能适配自己做
-version = "v1.0.11"
+version = "v2.0.0"
 base_version = "v3.8.0"
 
 
@@ -274,6 +274,12 @@ config = {
     'version': version,
     'onetime_tasks': [
         ["src.task.FarmEchoTask", "FarmEchoTask"],
+        # 自动深塔: 不上任务页, 从「自动打本」页的「开始自动深塔」启动
+        ["src.task.TowerTask", "TowerTask"],
+        # 自动矩阵: 同上, 从「自动打本」页的「开始自动矩阵」启动
+        ["src.task.MatrixTask", "MatrixTask"],
+        # 自动海墟: 同上, 从「自动打本」页的「开始自动海墟」启动
+        ["src.task.WastesTask", "WastesTask"],
     ], 'trigger_tasks': [
         ["src.task.AutoCombatTask", "AutoCombatTask"],
         ["src.recorder.AxisRecorder", "AxisRecorderTask"],
@@ -286,12 +292,14 @@ config = {
         # 详细面板: 队伍谁在场、场上时间线、延迟、每圈用时、实时日志; 在「运行」分组里跟在「任务」后面
         ["src.gui.DashboardTab", "DashboardTab"],
         ["src.gui.CharacterCodeTab", "CharacterCodeTab"],
+        # 自动打本: 角色库、深塔/矩阵/海墟推荐配队、下载要用的轮椅轴、自动深塔
+        ["src.gui.EndgameTab", "EndgameTab"],
         ["src.recorder.RecorderTab", "AxisRecorderTab"],
     ],
     # 页面放在标题栏顶部一排, 不用左边侧栏 (主页设计稿的样子)。按类名对应页面:
     # tabs 是左边的标签, actions 是右边的按钮, 其余页面 (角色设置/游戏快捷键/通知/诊断/设置/关于…) 收进右边齿轮菜单
     'top_nav': {
-        'tabs': ['HomeTab', 'TasksPage', 'CharacterCodeTab', 'AxisRecorderTab', 'LogPage'],
+        'tabs': ['HomeTab', 'TasksPage', 'CharacterCodeTab', 'EndgameTab', 'AxisRecorderTab', 'LogPage'],
         'actions': ['DashboardTab'],
         'labels': {'HomeTab': '首页', 'TasksPage': '任务设置'},
         'accent': '#F2C14E',

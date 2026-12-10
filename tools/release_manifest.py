@@ -50,9 +50,19 @@ def change_lines(prev_tag, commit):
     return [s for s in subjects if s.strip() and not re.fullmatch(r"v\d+(\.\d+)*", s.strip())]
 
 
+def _major(version):
+    match = re.match(r"v?(\d+)\.", version or "")
+    return int(match.group(1)) if match else None
+
+
 def build_notes(version, prev_tag, commit, full_url, runtime_changed):
     changes = change_lines(prev_tag, commit)
-    lines = [f"{changes[0] if changes else '小更新'}。" if len(changes) == 1 else "小更新。", ""]
+    major, prev_major = _major(version), _major(prev_tag)
+    if major is not None and prev_major is not None and major > prev_major:
+        headline = "大版本更新。"
+    else:
+        headline = f"{changes[0]}。" if len(changes) == 1 else "小更新。"
+    lines = [headline, ""]
     lines += ["## 下载和启动", ""]
     if runtime_changed:
         lines += ["⚠️ 这一版换了运行环境（requirements.txt 变了），在线更新补不了，要下载完整包。", ""]
