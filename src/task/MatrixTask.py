@@ -167,6 +167,7 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
         self.pools = None
         self.planned = {}
         self.planned_count = None  # 配队表里这个子模式定了几队(加过、删过队才有)
+        self.team_limit = 0  # 这次打满几队就停(配队表定的队数和「最多打几队」取小的); 0 = 打到疲劳用完
         self.sub = MATRIX_SINGULARITY
         self.roster = None  # 用人里勾的人(读完列表后对一下谁没勾)
         self.settings = {}  # 「自动打本」页存的选项(每队选哪张增幅回路在这里)
@@ -280,12 +281,18 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
 
     # ---------------- 主流程 ----------------
 
+    def remaining_teams(self, index):
+        """算上第 index 队还要打几队(打满就停的才有; 挑队时只在最强的这么多支里按出场顺序挑); None = 打到疲劳用完。"""
+        limit = getattr(self, 'team_limit', 0)
+        return max(1, limit - index + 1) if limit else None
+
     def run_teams(self):
         self.go_to_team_page()
         limit = self.max_teams()
         if self.planned_count and (not limit or self.planned_count < limit):
             limit = self.planned_count
             self.log_info(f'配队表里{MATRIX_LABELS[self.sub]}排了 {limit} 队, 打满就停')
+        self.team_limit = limit
         fought = 0
         while True:
             job = self.setup_team(fought + 1)
@@ -466,7 +473,8 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
                 self.note_unlisted()
             job, notes = choose_team(self.sub, number, self.pools, self.fatigue, info.resisted, self.excluded(),
                                      self.rover_form, self.preferred(number),
-                                     avoid_resist=bool(self.config.get(self.CONFIG_RESIST, True)))
+                                     avoid_resist=bool(self.config.get(self.CONFIG_RESIST, True)),
+                                     remaining=self.remaining_teams(index))
             if job is None:
                 reason = '; '.join(notes)
                 self.close_list()

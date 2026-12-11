@@ -12,6 +12,7 @@ src/endgame/axis_overrides.json 里按文件名手工校正。
 import json
 import re
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 
 from ok import Logger
@@ -77,6 +78,43 @@ NATIVE_STANDARD_TEAMS = [
     'Cartethyia,Ciaccona,Youhu', 'Hsin,Douling,Suisui', 'Hsin,Rover,Suisui', 'Hsin,Jinhsi,ShoreKeeper',
     'Changli,Jinhsi,Verina', 'Chixia,Hiyuki,Youhu', 'Douling,Lucy,Rebecca', 'Camellya,Sanhua,ShoreKeeper',
     'Jinhsi,Zhezhi,Verina', 'Jiyan,Mortefi,Verina', 'Encore,Sanhua,Baizhi', 'Roccia,Cantarella,Phrolova',
+]
+
+# 标准队(主流正规阵容, 用户 12-11 要的): 一个主C有能用的标准队时, 换了人的下位替代队排在所有标准队后面。
+# 和上面的「内置标准队」(内置代码适配过的队)不是一回事, 那张表里有替代队(绯炽釉、锁散维)。
+# 按主C分组(漂泊者不算主C), 一个主C可以有几支; 表里没有的主C不分标准、替代(都当标准队), 没有主C的队也是。
+# 漂泊者的形态按队友认(卡夏风是风主、赞菲光是光主)。
+# 来源: 12-11 对照网上 3.8 版的配队分档(wuwawiki.com/teams 11-20 版; wuwabuild.com/best-teams 11-12 版, 照搬 prydwen),
+# 每个主C取他排得最高的那一档里的队, 网上标了「估算」的不算; 弗坎莫、龙凤维、赞菲维、椿散维网上 3.8 没列, 用户说也算。没收的: 心今守(今汐的最好队, 但心按主C算 6 链会抢掉心锁莉)、
+# 心的雷主队(心漂穗 / 心漂卜, 比心锁莉低一档)
+STANDARD_LINEUPS = [
+    'Hsin,Lily,Suoming', 'Hsin,Suoming,ShoreKeeper',  # 心锁莉 心锁守
+    'Hiyuki,Lucilla,Suisui', 'Hiyuki,Lucilla,Chisa', 'Hiyuki,Linnai,Mornye',  # 绯洛穗 绯洛千 绯琳莫
+    'YangYangSp,Chisa,Suisui', 'YangYangSp,Rebecca,Chisa', 'YangYangSp,Rebecca,Suisui',  # 玄千穗 玄丽千 玄丽穗
+    'Qingxiao,Denia,Mornye', 'Qingxiao,Linnai,Mornye',  # 清达莫 清琳莫
+    'JingRan,Iuno,ShoreKeeper',  # 景尤守
+    'Aemeath,Linnai,Mornye', 'Aemeath,Denia,Chisa',  # 爱琳莫 爱达千
+    'Xigelika,Qiuyuan,ShoreKeeper', 'Xigelika,Qiuyuan,Ciaccona',  # 西仇守 西仇夏
+    'Xigelika,Qiuyuan,Lily', 'Xigelika,Lucilla,Lily',  # 西仇莉 西洛莉
+    'Luhesi,Denia,Mornye',  # 陆达莫
+    'Cartethyia,Ciaccona,Chisa', 'Cartethyia,Ciaccona,Rover',  # 卡夏千 卡夏风
+    'Augusta,Iuno,ShoreKeeper', 'Augusta,Mortefi,ShoreKeeper',  # 日月守 奥莫守
+    'Galbrena,Lupa,Mornye', 'Galbrena,Qiuyuan,ShoreKeeper', 'Galbrena,Lupa,ShoreKeeper',  # 嘉露莫 嘉仇守 嘉露守
+    'Galbrena,Lupa,Brant', 'Galbrena,Lucilla,Lily',  # 嘉露船 嘉洛莉
+    'Phrolova,Cantarella,ShoreKeeper', 'Phrolova,Cantarella,Roccia', 'Phrolova,Cantarella,Qiuyuan',  # 弗坎守 弗坎洛 弗坎仇
+    'Phrolova,Cantarella,Mornye',  # 弗坎莫
+    'Lucy,Rebecca,Mornye',  # 露丽莫
+    'Carlotta,Linnai,Mornye', 'Carlotta,Zhezhi,ShoreKeeper',  # 珂琳莫 珂折守
+    'Zani,Phoebe,Rover', 'Zani,Phoebe,ShoreKeeper', 'Zani,Phoebe,Verina',  # 赞菲光 赞菲守 赞菲维
+    'Changli,Lupa,Brant', 'Changli,Jinhsi,Verina',  # 长露船 龙凤维
+    'Jiyan,Iuno,Ciaccona',  # 忌尤夏
+    'Jinhsi,Zhezhi,Verina', 'Jinhsi,Zhezhi,ShoreKeeper',  # 今折维 今折守
+    'Camellya,Linnai,Mornye', 'Camellya,Sanhua,ShoreKeeper', 'Camellya,Roccia,ShoreKeeper',  # 椿琳莫 椿散守 椿洛守
+    'Camellya,Sanhua,Verina',  # 椿散维
+    'Xiangliyao,Linnai,Mornye', 'Xiangliyao,Yinlin,Verina', 'Xiangliyao,Yinlin,ShoreKeeper',  # 相琳莫 相吟维 相吟守
+    'Calcharo,Xiangliyao,ShoreKeeper',  # 卡相守
+    'Encore,Lupa,Mornye', 'Lingyang,Linnai,Mornye', 'Lingyang,Zhezhi,ShoreKeeper', 'Chixia,Lupa,Brant',
+    # 安露莫 凌琳莫 凌折守 炽露船
 ]
 
 # 内置标准队开场谁在场(切人链的第一个, 见 docs/角色操作笔记.md「标准队切人链」); 没写的按 辅助→副C→主C
@@ -551,6 +589,26 @@ def native_entries():
                                  rover_form=parse_rover_form('', '', members),
                                  modes=frozenset(MODE_LABELS)))
     return entries
+
+
+@lru_cache(maxsize=1)
+def _standard_lineups():
+    """STANDARD_LINEUPS -> {(队伍键, 漂泊者形态 或 None)}。"""
+    result = set()
+    for text in STANDARD_LINEUPS:
+        members = tuple(normalize_team(text.split(',')))
+        result.add((get_team_key(members), parse_rover_form('', '', members)))
+    return frozenset(result)
+
+
+def is_standard_lineup(members, rover_form=None):
+    """这三个人(有漂泊者的看形态; 形态没认出就只看人)是不是标准队(STANDARD_LINEUPS)。"""
+    key = get_team_key(members)
+    if ROVER not in members:
+        return (key, None) in _standard_lineups()
+    if rover_form is None:
+        return any(team == key for team, _form in _standard_lineups())
+    return (key, rover_form) in _standard_lineups()
 
 
 def merge_local_into_workshop(workshop, local):

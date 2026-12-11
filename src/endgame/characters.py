@@ -67,6 +67,27 @@ ELEMENT_ZH = {
 ROLE_ZH = {CharType.MAIN_DPS: '主C', CharType.SUB_DPS: '副C', CharType.HEALER: '辅助'}
 
 ROVER = 'Rover'
+
+# 命座不算「高命座」的人(配队排先后时不看他们几链): 四星、常驻五星(歪出来的)、漂泊者(剧情送链)。
+# 他们 6 链很常见, 说明不了队强(12-11 用户的角色库: 6 链的除了心、爱弥斯、绯雪全是这几类)。
+# 12-11 网上核对过: 卜灵、灯灯、釉瑚是四星, 丽贝卡、莉莉是限定五星, 常驻池到 3.8 还是这五个; 以后出了四星在这里补
+CHEAP_CHAINS = frozenset({
+    # 四星
+    'Aalto', 'Baizhi', 'Chixia', 'Danjin', 'Douling', 'Lumi', 'Mortefi', 'Sanhua', 'Taoqi', 'Yangyang', 'Youhu',
+    'Yuanwu',
+    # 常驻五星
+    'Calcharo', 'Encore', 'Jianxin', 'Lingyang', 'Verina',
+    'Rover',
+})
+# 终焉矩阵里有两点疲劳的人(能上两队; 用户 12-11 说的奶位), 别人一点。稳态、奇点各算各的
+MATRIX_TWO_STAMINA = frozenset({'Baizhi', 'Verina', 'ShoreKeeper', 'Mornye', 'Suisui', 'Lily'})
+
+
+def matrix_stamina(name):
+    """这人在矩阵里能上几队。"""
+    return 2 if name in MATRIX_TWO_STAMINA else 1
+
+
 # 漂泊者的四种形态, 也是角色库里格子的顺序: 光 风 暗 雷
 ROVER_FORMS = (Elements.SPECTRO, Elements.WIND, Elements.HAVOC, Elements.ELECTRIC)
 ROVER_FORM_ZH = {Elements.SPECTRO: '光主', Elements.WIND: '风主', Elements.HAVOC: '暗主', Elements.ELECTRIC: '雷主'}

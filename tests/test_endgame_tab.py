@@ -600,6 +600,20 @@ class EndgameTabTest(unittest.TestCase):
         self.assertEqual((tab.options['matrix_teams'], tab.options['manual_teams']), ({}, {}))
         self.assertEqual((len(rows(MATRIX_STABLE)), len(rows(MATRIX_SINGULARITY))), (3, 3))
 
+    def test_matrix_healer_dims_after_two_teams(self):
+        """选人面板: 矩阵里奶位有两点疲劳, 别的格子用满两次才淡; 别人用一次就淡。"""
+        from types import SimpleNamespace
+        from src.gui.EndgameTab import EndgameTab
+
+        def row(index, *members):
+            return SimpleNamespace(key=(MODE_MATRIX, MATRIX_SINGULARITY, index), slot=f'第 {index} 队',
+                                   entry=SimpleNamespace(members=members))
+        plan = SimpleNamespace(picks=[row(1, 'Hsin', 'Lily', 'Suoming'), row(2, 'Hiyuki', 'Lily', 'Lucilla')])
+        self.assertEqual(EndgameTab._used_elsewhere(None, plan, (MODE_MATRIX, MATRIX_SINGULARITY, 3)),
+                         {'Hsin': '第 1 队', 'Suoming': '第 1 队', 'Lily': '第 1 队', 'Hiyuki': '第 2 队',
+                          'Lucilla': '第 2 队'})
+        self.assertNotIn('Lily', EndgameTab._used_elsewhere(None, plan, (MODE_MATRIX, MATRIX_SINGULARITY, 2)))
+
     def test_matrix_stable_is_optional(self):
         """稳态协议会复写: 默认不打(不排稳态的队, 藏掉「稳态加一队」和自动矩阵的「打哪个」); 存着的稳态挑人、队数
         不打时留着(「全部改回自动」不数也不清); 勾上「打稳态协议」又照它排, 下次打开还勾着。"""

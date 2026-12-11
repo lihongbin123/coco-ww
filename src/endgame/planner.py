@@ -3,10 +3,13 @@
 先给每份代码打分(evaluate), 同一支队的几份只留一份(best_per_team), 再按玩法分配:
 - 深塔: 只排深境区(稳定区、实验区难度低, 不排)。每层一支队, 角色疲劳够就能跨层复用;
   从最难的层往下, 每层挑还用得起的最高分队。残响、回音之塔复写了的层不用打, 但那几层用的人照样扣疲劳。
-- 终焉矩阵: 稳态协议、奇点扩张的疲劳分开算, 各排各的。稳态协议默认挑 3 支互不重人、总分最高的;
-  奇点扩张尽量多出队(用户 12-09 要的): 先在有轴的队、内置标准队里挑互不重人、总分最高的几队(auto_teams),
+- 终焉矩阵: 稳态协议、奇点扩张的疲劳分开算, 各排各的; 每人一点疲劳(上一队), 奶位两点(MATRIX_TWO_STAMINA, 用户 12-11)。
+  稳态协议默认挑 3 支不超疲劳、总分最高的;
+  奇点扩张尽量多出队(用户 12-09 要的): 先在有轴的队、内置标准队里挑不超疲劳、总分最高的几队(auto_teams),
   剩下的人按定位凑(主C+副C+辅助), 一套凑不齐了(多半是辅助不够)三个一队凑数, 勾了的人基本都上
   (实打时按编队页读到的疲劳当场照这样挑, 见 matrix_run)。
+  奇点扩张挑出来的队按出场顺序排(matrix_order, 用户 12-11 要的): 主C 命座低的先上垫分, 高命座的放后面, 分更高;
+  稳态协议强的先上(强队一队就能全通, 不用垫分)。
   两个子模式都能加队、删队(PlanOptions.matrix_teams 定队数, 高链队一队就能打通稳态)。
   稳态协议是低难度的、会复写(用户 12-09 说的), 页面上默认不打: PlanOptions.matrix_stable 关着就不排稳态的队。
 - 冥歌海墟: 页面上勾了的层(默认 9、10、11 层和无尽湍渊; 1~8 层勾了才排)每层上下半两支不重人的队,
@@ -19,14 +22,19 @@
 只指定了轴没挑人的(以前存的): 轴定了队; 只指定了「原代码」没挑人的: 不用轴, 用谁照样程序挑
 (只在内置标准队、按定位凑的队里挑)。配队表「建议」那列是不算这些指定、程序自己排的(suggested_picks)。
 
-分数(越高越先上):
+分数(越高越先上; 用户 12-11 定的先后: 先标准队, 再主C命座高的, 最后才比轴):
+    +3000  标准队(STANDARD_LINEUPS)。同一个主C有能用的标准队(有轴或内置代码)时, 换了人的下位替代队不加;
+           按定位凑的、凑数的不加; 表里没有这个主C、没有主C的队不分标准替代, 照加
+    +300   x 主C几链(队里有几个主C看最高的; 四星、常驻五星、漂泊者的链不算, 见 characters.CHEAP_CHAINS)
     类别   轮椅 100 / 普通 70 / 进阶椰果 60(默认不用) / 内置标准队 40 / 按定位凑的 10 / 凑数 5; 刷图轴不用
     +5     本地已经有这份代码(不用下载)
     +10    说明里写了这个玩法
     +0~10  角色越新越高(同一档里新角色的队先上, 强度大体跟着出场顺序走)
     +3     按定位凑的队里主C副C同元素
+    +0~39  命座加分(CHAIN_BONUS, 链不算的人不加)
     -15    每条硬性命座没填(填了又不够 → 不用这份)
     -5     每条作者样本命座比你填的高
+后面这几项加起来不到 300, 所以前两档说了算; 海墟的信物加分、抗性扣分也只在同一档里换队。
 
 玩法规则(疲劳、层数、信物)在下面的表里: 深塔的疲劳(每人 10 点)、每层消耗、复写规则 12-08 在游戏里核对过;
 矩阵 12-09 按攻略站(wuthering.th.gl 矩阵叠兵)和用户截图核对: 每次出战扣 1 点疲劳, 0 点不能上, 稳态和奇点分开算;
@@ -36,6 +44,7 @@
 实跑时以编队界面读到的剩余疲劳为准, 每层重排(plan_tower 的 fatigue 参数)。
 """
 import itertools
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
@@ -43,12 +52,13 @@ from src.char.BaseChar import CharType, Elements
 from src.char.CustomCharLoader import normalize_team
 from src.endgame.axis_catalog import (
     KIND_ADVANCED, KIND_FARM, KIND_FILL, KIND_GENERIC, KIND_NATIVE, KIND_NORMAL, KIND_OWN, KIND_WHEELCHAIR, MODE_LABELS,
-    MODE_MATRIX, MODE_TOWER, MODE_WASTES, SOURCE_GENERIC, SOURCE_WORKSHOP, AxisEntry, default_order, name_key,
-    version_key,
+    MODE_MATRIX, MODE_TOWER, MODE_WASTES, SOURCE_GENERIC, SOURCE_WORKSHOP, AxisEntry, default_order,
+    is_standard_lineup, name_key, version_key,
 )
 from src.endgame import wastes_tokens
 from src.endgame.characters import (
-    DUAL_MODES, ELEMENT_ZH, ROLE_ZH, ROVER, ROVER_FORMS, all_characters, member_zh, rover_role, team_zh,
+    CHEAP_CHAINS, DUAL_MODES, ELEMENT_ZH, ROLE_ZH, ROVER, ROVER_FORMS, all_characters, matrix_stamina, member_zh,
+    rover_role, team_zh,
 )
 
 KIND_SCORES = {
@@ -65,8 +75,12 @@ NEWNESS_BONUS = 10
 GENERIC_ELEMENT_BONUS = 3
 CHAIN_UNKNOWN_PENALTY = 15
 SAMPLE_SHORT_PENALTY = 5
-# 高链角色的队优先(用户要求): 队里每人每一链加分, 主C 的链最值钱; 没填命座按 0 链算。
-# 三个人都 6 链最多 +39, 能让普通轴压过 0 链的轮椅轴(两类差 30), 差得不多时还是轮椅轴在前
+# 先后的两档(用户 12-11): 标准队先上, 同一档里主C命座高的先上。下面的类别、命座加分等加起来不到 CORE_CHAIN_WEIGHT,
+# 主C 差一链就比它们都大; 主C 6 链也不到 STANDARD_WEIGHT
+STANDARD_WEIGHT = 3000
+CORE_CHAIN_WEIGHT = 300
+# 命座加分: 队里每人每一链加分, 主C 的链最值钱; 没填命座按 0 链算, 四星、常驻五星、漂泊者的链不算(CHEAP_CHAINS)。
+# 主C的链已经在上面那一档里, 这里只在主C命座一样的队之间分先后(副C、辅助几链)
 CHAIN_BONUS = {CharType.MAIN_DPS: 3.0, CharType.SUB_DPS: 2.0, CharType.HEALER: 1.5}
 MIN_WORKSHOP_DESCRIPTION = 6
 
@@ -121,7 +135,7 @@ WASTES_RESIST_PENALTY = 30  # 这半场的怪抗这队主C的属性(打本时读
 # 最多试这么多步, 超了用试过的里最好的(第一条路就是一队队挑最强的, 不会比那差)
 PACK_POOL = 60
 PACK_BUDGET = 4000
-COUNT_WEIGHT = 1000.0  # 先比能出几队, 再比分
+COUNT_WEIGHT = 1e6  # 先比能出几队, 再比分(比几十队的总分都大)
 ROLE_ORDER = (CharType.MAIN_DPS, CharType.SUB_DPS, CharType.HEALER)
 # 凑数一轮轮给每队挑一个人: 第一轮先挑主C(没了挑副C, 再没了挑辅助), 第二轮先挑副C, 第三轮先挑辅助
 FILL_ROUNDS = (
@@ -158,6 +172,8 @@ class Candidate:
     warnings: tuple = ()  # 会影响打不打得过: 命座没填、号位没认出来
     hints: tuple = ()  # 只是提示: 作者样本、校正表里的备注
     excluded: str = ''  # 不能用的原因; 空 = 能用
+    core_chain: int = 0  # 主C几链(core_chain), 已经算在分里; 矩阵出场顺序按它
+    standard: bool = False  # 标准队(_mark_standard 定的, 已经算在分里; 只有配队时一起排的候选才有)
 
     @property
     def usable(self):
@@ -261,6 +277,8 @@ def evaluate(entry, roster, mode, options=None):
         short = missing_roles(entry.members, form)
         if short:
             hints.append(f'{"、".join(short)}不够了, 剩下的人凑一队')
+    candidate.core_chain = core_chain(entry.members, roster, form)
+    score += CORE_CHAIN_WEIGHT * candidate.core_chain
     score += chain_bonus(entry.members, roster, form)
     for name, need in sorted(entry.chain_reqs.items()):
         have = roster.chain(name, form)
@@ -296,13 +314,56 @@ def missing_roles(members, rover_form=None):
     return [ROLE_ZH[role] for role in ROLE_ORDER if role not in roles]
 
 
+def counted_chain(name, roster, rover_form=None):
+    """配队排先后看的命座: 没填按 0; 四星、常驻五星、漂泊者(CHEAP_CHAINS)几链都按 0。"""
+    if name in CHEAP_CHAINS:
+        return 0
+    return roster.chain(name, rover_form) or 0
+
+
 def chain_bonus(members, roster, rover_form=None):
-    """命座加分: 每人 链数 x 定位权重(主C 3、副C 2、辅助和认不出的 1.5)。"""
+    """命座加分: 每人 链数 x 定位权重(主C 3、副C 2、辅助和认不出的 1.5); 链数按 counted_chain。"""
     total = 0.0
     for name in members:
         role, _element = member_profile(name, rover_form)
-        total += CHAIN_BONUS.get(role, CHAIN_BONUS[CharType.HEALER]) * (roster.chain(name, rover_form) or 0)
+        total += CHAIN_BONUS.get(role, CHAIN_BONUS[CharType.HEALER]) * counted_chain(name, roster, rover_form)
     return total
+
+
+def team_carries(members, rover_form=None):
+    """队里的主C(漂泊者不算, 他跟着别人的队走); 没有主C的队(两个副C)返回空。"""
+    return tuple(name for name in members
+                 if name != ROVER and member_profile(name, rover_form)[0] == CharType.MAIN_DPS)
+
+
+def core_chain(members, roster, rover_form=None):
+    """队伍命座: 主C几链(几个主C看最高的; 没有主C的看副C)。链数按 counted_chain, 6 链四星主C的队算 0。"""
+    roles = {name: member_profile(name, rover_form)[0] for name in members}
+    pool = [name for name, role in roles.items() if role == CharType.MAIN_DPS] \
+        or [name for name, role in roles.items() if role == CharType.SUB_DPS]
+    return max((counted_chain(name, roster, rover_form) for name in pool), default=0)
+
+
+MAKESHIFT_KINDS = (KIND_GENERIC, KIND_FILL, KIND_OWN)  # 程序凑的、自己挑的: 不算标准队
+
+
+def _mark_standard(candidates):
+    """给一起排的候选定标准队(standard), 标准队加 STANDARD_WEIGHT 分。
+    阵容在 STANDARD_LINEUPS 里的是标准队; 按定位凑的、凑数的不是; 别的队看主C: 有主C已经有能用的标准队
+    (候选里有它的轴或内置代码)的是下位替代, 不是标准队; 剩下的(表里没写这个主C、标准队的人没勾、
+    没有主C的队)分不出来, 都当标准队, 不往后压。"""
+    listed = {id(candidate): candidate.entry.kind not in MAKESHIFT_KINDS
+              and is_standard_lineup(candidate.members, candidate.entry.rover_form) for candidate in candidates}
+    covered = {name for candidate in candidates if listed[id(candidate)]
+               for name in team_carries(candidate.members, candidate.entry.rover_form)}
+    for candidate in candidates:
+        if candidate.entry.kind in MAKESHIFT_KINDS:
+            candidate.standard = False
+        else:
+            candidate.standard = listed[id(candidate)] or covered.isdisjoint(
+                team_carries(candidate.members, candidate.entry.rover_form))
+        if candidate.standard:
+            candidate.score += STANDARD_WEIGHT
 
 
 def generic_entries(roster):
@@ -396,6 +457,7 @@ def _prepare(entries, roster, mode, options=None):
     if options.allow_generic:
         usable += [candidate for candidate in (evaluate(entry, roster, mode, options)
                                                for entry in generic_entries(roster)) if candidate.usable]
+    _mark_standard(usable)
     usable = _newest_versions(usable)
     ranked = best_per_team(usable)
     ranked.sort(key=_rank_key, reverse=True)
@@ -513,13 +575,9 @@ def _wastes_upper_slot(slot):
     return slot.startswith(f'{MODE_WASTES}|') and slot.endswith(f'|{WASTES_UPPER}')
 
 
-def _first_disjoint(candidates, used):
-    return next((candidate for candidate in candidates if used.isdisjoint(candidate.members)), None)
-
-
-def _clash_issue(candidate, used_by, labels):
-    """和前面的队重了谁; used_by = {类名: 先用这人的位置}。"""
-    clash = [name for name in candidate.order or candidate.members if name in used_by]
+def _clash_issue(candidate, used_by, labels, spare=()):
+    """和前面的队重了谁; used_by = {类名: 先用这人的位置}; spare = 重了也还有疲劳的人(矩阵的奶位有两点), 不算。"""
+    clash = [name for name in candidate.order or candidate.members if name in used_by and name not in spare]
     if not clash:
         return ()
     form = candidate.entry.rover_form
@@ -917,6 +975,25 @@ def auto_teams(candidates, capacity, count=None, roster=None, mode=MODE_MATRIX, 
     return teams
 
 
+def matrix_order(candidates):
+    """奇点扩张的出场顺序(用户 12-11): 主C 命座低的先上垫分, 高命座的放后面(后面的队分更高); 命座一样的分低的先上
+    (凑数、按定位凑的、替代队在标准队前面)。只排先后, 挑哪几队还是按分(auto_teams)。"""
+    return sorted(candidates, key=lambda candidate: (candidate.core_chain, _rank_key(candidate)))
+
+
+def _matrix_left(roster, groups, used):
+    """矩阵排队用的人 {类名: 还能上几队}: 用人里勾了的人(没给角色库时取 groups 几组候选里出现的人),
+    有两点疲劳的(characters.MATRIX_TWO_STAMINA, 奶位)两队、别人一队, 减掉 used = 已经排了几次(Counter)。"""
+    names = roster.owned_classes() if roster is not None else {
+        name for group in groups for candidate in group for name in candidate.members}
+    left = {name: matrix_stamina(name) - used.get(name, 0) for name in names}
+    return {name: value for name, value in left.items() if value > 0}
+
+
+def _first_fitting(candidates, left):
+    return next((candidate for candidate in candidates if _fits(candidate, left)), None)
+
+
 def _people(roster, candidates, used=()):
     """排队用的人 {类名: 1}: 用人里勾了的人(没给角色库时取候选里出现的人), 去掉 used。"""
     names = roster.owned_classes() if roster is not None else {
@@ -929,10 +1006,10 @@ def _matrix_slot(sub, index):
 
 
 def _matrix_manual(manual, keys, notes=None):
-    """这些位置里用户指定的: (指定的队 {key: 候选}, 选了「原代码」的位置, 提示 {key: (…)}, 先用掉的人 {类名: key})。
-    重人照放, 只在后一格标出来; 只和同一批位置比(稳态、奇点的疲劳分开算, 两边重人不算)。
+    """这些位置里用户指定的: (指定的队 {key: 候选}, 选了「原代码」的位置, 提示 {key: (…)}, 用掉几次 Counter{类名: 次数})。
+    重人(超出疲劳: 奶位两次、别人一次)照放, 只在后一格标出来; 只和同一批位置比(稳态、奇点的疲劳分开算, 两边重人不算)。
     notes = _manual_choices 给的提示 {位置: (…)}(指定的轴没了、挑的人用不了), 放在这格提示的最前面。"""
-    fixed, native_keys, issues, used_by, labels = {}, set(), {}, {}, {}
+    fixed, native_keys, issues, used_by, labels, uses = {}, set(), {}, {}, {}, Counter()
     notes = notes or {}
     for key in keys:
         slot = slot_id(key)
@@ -946,29 +1023,32 @@ def _matrix_manual(manual, keys, notes=None):
             issues[key] = notes.get(slot) or (MISSING_PICK,)
             continue
         labels[key] = _matrix_slot(key[1], key[2])[0]
-        issues[key] = notes.get(slot, ()) + _clash_issue(candidate, used_by, labels)
+        spare = {name for name in candidate.members if uses[name] < matrix_stamina(name)}
+        issues[key] = notes.get(slot, ()) + _clash_issue(candidate, used_by, labels, spare)
         for name in candidate.members:
             used_by.setdefault(name, key)
+            uses[name] += 1
         fixed[key] = candidate
-    return fixed, native_keys, issues, used_by
+    return fixed, native_keys, issues, uses
 
 
 def _plan_matrix_stable(plan, manual, candidates, natives, stable_teams, notes=None, roster=None, options=None):
-    """稳态协议: 默认 3 支(加删过队的照定的队数)互不重人、总分最高的组合。"""
+    """稳态协议: 默认 3 支(加删过队的照定的队数)不超疲劳(奶位能上两队)、总分最高的组合, 强的先上(用户 12-11: 强队一队就能全通)。"""
     keys = [_matrix_slot(MATRIX_STABLE, index)[1] for index in range(1, stable_teams + 1)]
-    fixed, native_keys, issues, used_by = _matrix_manual(manual, keys, notes)
-    used = set(used_by)
+    fixed, native_keys, issues, used = _matrix_manual(manual, keys, notes)
     free = [key for key in keys if key not in fixed and key not in native_keys]
-    pool = [candidate for candidate in candidates if used.isdisjoint(candidate.members)]
-    stable = auto_teams(pool, _people(roster, pool, used), len(free), roster, MODE_MATRIX, options) if free else []
+    left = _matrix_left(roster, (candidates, natives), used)
+    pool = [candidate for candidate in candidates if _fits(candidate, left)]
+    stable = auto_teams(pool, left, len(free), roster, MODE_MATRIX, options) if free else []
     auto = dict(zip(free, stable))
-    used.update(name for candidate in stable for name in candidate.members)
+    for candidate in stable:
+        _spend(candidate, left)
     for key in keys:
         if key in native_keys:
-            candidate = _first_disjoint(natives, used)
+            candidate = _first_fitting(natives, left)
             if candidate is not None:
                 auto[key] = candidate
-                used.update(candidate.members)
+                _spend(candidate, left)
     for key in keys:
         slot = _matrix_slot(MATRIX_STABLE, key[2])[0]
         candidate = fixed.get(key) or auto.get(key)
@@ -981,26 +1061,27 @@ def _plan_matrix_stable(plan, manual, candidates, natives, stable_teams, notes=N
 
 
 def _plan_matrix_singularity(plan, manual, candidates, natives, notes=None, count=None, roster=None, options=None):
-    """奇点扩张: 每人排一次, 尽量多出队(auto_teams), 强的排前面; 指定了的位置照放, 选了「原代码」的位置先在
-    内置代码的队里挑。count = 用户定的队数(加过、删过队): 正好排这么多队, 凑不出的位置空着; None = 能出几队出几队。"""
+    """奇点扩张: 每人排一次(奶位两次, characters.MATRIX_TWO_STAMINA), 尽量多出队(auto_teams),
+    按出场顺序(matrix_order: 命座低的先上)放进没指定的位置;
+    指定了的位置照放, 选了「原代码」的位置先在内置代码的队里挑。
+    count = 用户定的队数(加过、删过队): 正好排这么多队(挑分最高的这么多队), 凑不出的位置空着; None = 能出几队出几队。"""
     prefix = slot_id((MODE_MATRIX, MATRIX_SINGULARITY, ''))
     wanted = sorted(int(slot[len(prefix):]) for slot in manual
                     if slot.startswith(prefix) and slot[len(prefix):].isdigit())
     if count is not None:
         wanted = [index for index in wanted if index <= count]
     keys = [_matrix_slot(MATRIX_SINGULARITY, index)[1] for index in wanted]
-    fixed, native_keys, issues, used_by = _matrix_manual(manual, keys, notes)
-    used = set(used_by)
+    fixed, native_keys, issues, used = _matrix_manual(manual, keys, notes)
+    left = _matrix_left(roster, (candidates, natives), used)
     native_teams = {}
     for key in sorted(native_keys, key=lambda key: key[2]):
-        candidate = _first_disjoint(natives, used)
+        candidate = _first_fitting(natives, left)
         if candidate is not None:
             native_teams[key] = candidate
-            used.update(candidate.members)
+            _spend(candidate, left)
     auto_count = None if count is None else max(0, count - len(fixed) - len(native_keys))
-    pool = [candidate for candidate in candidates if used.isdisjoint(candidate.members)]
-    auto = auto_teams(pool, _people(roster, pool, used), auto_count, roster, MODE_MATRIX, options) \
-        if auto_count != 0 else []
+    pool = [candidate for candidate in candidates if _fits(candidate, left)]
+    auto = matrix_order(auto_teams(pool, left, auto_count, roster, MODE_MATRIX, options)) if auto_count != 0 else []
     last = max(wanted, default=0) if count is None else count  # 排到这一队为止都要有一行(排不上写原因)
     index = 1
     while count is None or index <= count:
@@ -1022,8 +1103,9 @@ def _plan_matrix_singularity(plan, manual, candidates, natives, notes=None, coun
 
 
 def plan_matrix(entries, roster, options=None, stable_teams=MATRIX_STABLE_TEAMS):
-    """终焉矩阵: 稳态协议和奇点扩张的疲劳分开算, 各排各的。稳态协议默认 3 支互不重人的最强组合;
-    奇点扩张尽量多出队, 强的排前面。用户可以给两个子模式加队、删队(options.matrix_teams 定了队数:
+    """终焉矩阵: 稳态协议和奇点扩张的疲劳分开算, 各排各的(奶位两点疲劳)。稳态协议默认 3 支不超疲劳的最强组合;
+    奇点扩张尽量多出队, 命座低的队先上、高命座的放后面(matrix_order); 稳态协议强的先上。
+    用户可以给两个子模式加队、删队(options.matrix_teams 定了队数:
     高链队一队就能打通稳态, 用户 12-09 说的)。用户指定的队先放(重人也照放, 只标出来), 其余位置自动排。
     设成不打稳态协议(options.matrix_stable 关着, 稳态会复写)就只排奇点扩张。"""
     options = options or PlanOptions()

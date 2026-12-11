@@ -166,8 +166,16 @@ class ChooseTeamTest(unittest.TestCase):
         for form in list(roster.rover_forms):  # Roster() 默认四种漂泊者都有, 这里不要
             roster.set_rover_form(form, False)
         live = Pools(ranked=[FIRE, ICE], natives=[], manual={}, roster=roster, options=PlanOptions())
-        self.assertIs(choose_team(MATRIX_SINGULARITY, 1, live, {})[0].candidate, FIRE)
-        self.assertIs(choose_team(MATRIX_SINGULARITY, 1, live, {}, resisted=(Elements.FIRE,))[0].candidate, ICE)
+        # 出场顺序(12-11): 命座低、分低的先上垫分, 凑数的队先打, 最强的放最后
+        job, _notes = choose_team(MATRIX_SINGULARITY, 1, live, {})
+        self.assertEqual((job.entry.kind, set(job.entry.members)), (KIND_FILL, {'Jinhsi', 'Zani', 'Phoebe'}))
+        # 定了还打几队(配队表的队数、「最多打几队」): 只在最强的这么多支里挑, 弱的先上
+        self.assertIs(choose_team(MATRIX_SINGULARITY, 2, live, {}, remaining=2)[0].candidate, ICE)
+        self.assertIs(choose_team(MATRIX_SINGULARITY, 3, live, {}, remaining=1)[0].candidate, FIRE)
+        job, notes = choose_team(MATRIX_SINGULARITY, 3, live, {}, resisted=(Elements.FIRE,), remaining=1)
+        self.assertEqual((job.candidate, notes), (ICE, ('怪抗热熔, 换成不被抗的队',)))
+        # 稳态协议强的先上(强队一队就能全通)
+        self.assertIs(choose_team(MATRIX_STABLE, 1, live, {})[0].candidate, FIRE)
         spent = {name: 0 for name in FIRE.members + ICE.members}
         job, _notes = choose_team(MATRIX_SINGULARITY, 3, live, spent)
         self.assertEqual((job.entry.kind, set(job.entry.members)), (KIND_FILL, {'Jinhsi', 'Zani', 'Phoebe'}))
@@ -486,7 +494,7 @@ class SetupTeamTest(unittest.TestCase):
             return ok, reason, again
 
         task.select_members = select_members
-        return bind(task, *LEVEL_METHODS), calls
+        return bind(task, *LEVEL_METHODS, 'remaining_teams'), calls
 
     @staticmethod
     def steps(calls):
@@ -668,6 +676,7 @@ class RunTeamsTest(unittest.TestCase):
             click_next_team=lambda: calls.append('下一队伍') or next_ok)
         with mock.patch('src.task.MatrixTask.any_team_left', side_effect=list(left)):
             MatrixTask.run_teams(task)
+        self.task = task
         return calls, task.fatigue
 
     def test_flow(self):
@@ -693,6 +702,14 @@ class RunTeamsTest(unittest.TestCase):
         self.assertEqual(calls, ['进编队页', ('打', 1), done, '返回'])
         calls, _ = self.run_flow([first, second], planned=2, left=(True, True))
         self.assertEqual(calls, ['进编队页', ('打', 1), done, '下一队伍', ('打', 2), done, '返回'])
+        self.assertEqual(self.task.team_limit, 2)
+
+    def test_remaining_teams(self):
+        """打满几队就停的: 挑队时告诉 choose_team 算上这队还剩几队(只在最强的这么多支里按出场顺序挑)。"""
+        task = bind(SimpleNamespace(team_limit=3), 'remaining_teams')
+        self.assertEqual([task.remaining_teams(index) for index in (1, 2, 3, 4)], [3, 2, 1, 1])
+        task.team_limit = 0
+        self.assertIsNone(task.remaining_teams(1))
 
 
 class ArenaTest(unittest.TestCase):

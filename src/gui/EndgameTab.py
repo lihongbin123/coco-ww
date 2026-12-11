@@ -50,7 +50,8 @@ from src.endgame.axis_catalog import (
     MODE_TOWER, MODE_WASTES, build_catalog, load_cached_workshop_codes, refresh_workshop_codes,
 )
 from src.endgame.characters import (
-    ELEMENT_ZH, ROVER, ROVER_FORM_ZH, ROVER_FORMS, all_characters, member_zh, short_names, team_zh, zh_name,
+    ELEMENT_ZH, ROVER, ROVER_FORM_ZH, ROVER_FORMS, all_characters, matrix_stamina, member_zh, short_names, team_zh,
+    zh_name,
 )
 from src.endgame.planner import (
     COPY_LABELS, COPY_NONE, COPY_TO_3, COPY_TOWERS, MATRIX_LABELS, MATRIX_MAX_TEAMS, MATRIX_SINGULARITY,
@@ -1874,16 +1875,19 @@ class EndgameTab(CustomTab):
         return f'{member_zh(name, form)} · ' + ('没填命座' if chain is None else f'{chain}链')
 
     def _used_elsewhere(self, plan, key):
-        """同一批位置里别的格子用了的人 {类名: 哪一格}: 矩阵稳态、奇点各算各的, 海墟每层的上下半;
-        深塔按疲劳能重复上, 不标。"""
+        """同一批位置里别的格子用了的人 {类名: 哪一格}: 矩阵稳态、奇点各算各的(奶位有两点疲劳, 用满两次才标),
+        海墟每层的上下半; 深塔按疲劳能重复上, 不标。"""
         if key[0] == MODE_TOWER:
             return {}
         group = key[:2]
-        used = {}
+        used, uses = {}, Counter()
         for row in plan.picks:
             if row.key != key and row.key[:len(group)] == group:
                 for name in row.entry.members:
                     used.setdefault(name, row.slot)
+                    uses[name] += 1
+        if key[0] == MODE_MATRIX:
+            return {name: slot for name, slot in used.items() if uses[name] >= matrix_stamina(name)}
         return used
 
     def _team_choices(self, plan):
