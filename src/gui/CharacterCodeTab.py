@@ -45,7 +45,8 @@ from src.char.Workshop import (  # noqa: F401 (fetch_workshop_codes / workshop_t
 )
 
 # 工坊(联网、下载、索引)在 src/char/Workshop.py, 自动打本也用它; 这里按原名字导入
-UPLOAD_TEAM_URL = f"https://github.com/{WORKSHOP_REPO}"
+# 直接打开 README 里的上传教程: 没有写权限的人不能在工坊仓库里 Upload files, 得先 Fork, 教程里有步骤
+UPLOAD_TEAM_URL = f"https://github.com/{WORKSHOP_REPO}#-如何导出与提交队伍配置-pr-教程"
 logger = Logger.get_logger(__name__)
 
 # The team list marks each team with a haloed dot, and both switch buttons wear the
