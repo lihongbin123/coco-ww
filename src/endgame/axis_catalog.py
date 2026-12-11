@@ -474,25 +474,48 @@ def _apply_override(entry, override):
 
 # ---------------- 条目 ----------------
 
-def _entry_from_text(members, source, name, author, version, description, **extra):
+def _entry_from_text(members, source, name, author, version, description, details=None, **extra):
+    """一份队伍代码 -> 条目。details 是新版导出窗口填的配置(场景/号位/样本/漂泊者形态), 有就以它为准,
+    没有的(旧包)照旧从说明文字里认。"""
     members = tuple(normalize_team(members))
-    positions = parse_positions(description, members)
-    if not positions:
-        opener = parse_opener(description, members)
-        positions = (opener,) if opener else ()
+    from src.char.TeamDetails import SCENE_FARM, read_details, rover_form_element
+    details = read_details({'details': details}, members) if details is not None else None
+    hard, soft = parse_chain_requirements(description, members)
+    kind = parse_kind(name, description)
+    modes = parse_modes(description)
+    rover_form = parse_rover_form(name, description, members)
+    if details is not None:
+        scenes = set(details['scenes'])
+        modes = frozenset(scene for scene in scenes if scene in MODE_LABELS)
+        if scenes == {SCENE_FARM}:
+            kind = KIND_FARM
+        elif kind == KIND_FARM:
+            # 名字里带 4C 但作者勾了别的场景: 不算刷图
+            kind = KIND_NORMAL
+        positions = () if details['any_slot'] else tuple(member['char'] for member in details['members'])
+        form = next((member.get('form') for member in details['members'] if member['char'] == ROVER), None)
+        rover_form = rover_form_element(form) if form else rover_form
+        soft = {member['char']: member['chain'] for member in details['members']
+                if member['chain'] >= 1 and member['chain'] > hard.get(member['char'], -1)}
+    else:
+        positions = parse_positions(description, members)
+        if not positions:
+            opener = parse_opener(description, members)
+            positions = (opener,) if opener else ()
     return AxisEntry(
         members=members,
         source=source,
-        kind=parse_kind(name, description),
+        kind=kind,
         name=str(name or ''),
         author=str(author or ''),
         version=str(version or ''),
         description=str(description or ''),
-        modes=parse_modes(description),
+        modes=modes,
         positions=positions,
-        rover_form=parse_rover_form(name, description, members),
+        rover_form=rover_form,
         char_modes=parse_char_modes(name, description, members),
-        **dict(zip(('chain_reqs', 'chain_samples'), parse_chain_requirements(description, members))),
+        chain_reqs=hard,
+        chain_samples=soft,
         **extra,
     )
 
@@ -514,7 +537,7 @@ def workshop_entries(codes, overrides=None):
         except (TypeError, ValueError):
             timestamp = 0
         entry = _entry_from_text(members, SOURCE_WORKSHOP, code.get('name'), code.get('author'),
-                                 code.get('version'), code.get('description'),
+                                 code.get('version'), code.get('description'), details=code.get('details'),
                                  filename=filename, timestamp=timestamp, code=code)
         entries.append(_apply_override(entry, overrides.get(filename)))
     return entries
@@ -542,6 +565,7 @@ def local_entries():
             manifest = _read_json(live / TEAM_MANIFEST_FILE)
             entries.append(_entry_from_text(team, SOURCE_LOCAL, manifest.get('name'), manifest.get('author'),
                                             manifest.get('version'), manifest.get('description'),
+                                            details=manifest.get('details'),
                                             local_folder=str(live), is_live=True))
     for root in _variant_roots():
         try:
@@ -559,6 +583,7 @@ def local_entries():
             manifest = _read_json(folder / TEAM_MANIFEST_FILE)
             entries.append(_entry_from_text(team, SOURCE_LOCAL, manifest.get('name'), manifest.get('author'),
                                             manifest.get('version'), manifest.get('description'),
+                                            details=manifest.get('details'),
                                             local_folder=str(folder), variant_id=folder.name))
     return entries
 

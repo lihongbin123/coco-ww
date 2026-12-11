@@ -71,10 +71,12 @@ ROVER = 'Rover'
 # 命座不算「高命座」的人(配队排先后时不看他们几链): 四星、常驻五星(歪出来的)、漂泊者(剧情送链)。
 # 他们 6 链很常见, 说明不了队强(12-11 用户的角色库: 6 链的除了心、爱弥斯、绯雪全是这几类)。
 # 12-11 网上核对过: 卜灵、灯灯、釉瑚是四星, 丽贝卡、莉莉是限定五星, 常驻池到 3.8 还是这五个; 以后出了四星在这里补
-CHEAP_CHAINS = frozenset({
-    # 四星
+# 四星单独一份: 导出队伍时他们没有专武可选
+FOUR_STARS = frozenset({
     'Aalto', 'Baizhi', 'Chixia', 'Danjin', 'Douling', 'Lumi', 'Mortefi', 'Sanhua', 'Taoqi', 'Yangyang', 'Youhu',
     'Yuanwu',
+})
+CHEAP_CHAINS = FOUR_STARS | frozenset({
     # 常驻五星
     'Calcharo', 'Encore', 'Jianxin', 'Lingyang', 'Verina',
     'Rover',
