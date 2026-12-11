@@ -27,11 +27,16 @@ def bind_mcp_socket(port):
     """Reserve the first available loopback port, incrementing on conflicts only."""
     if not 0 <= port <= 65535:
         raise ValueError('mcp.port must be between 0 and 65535')
+    # On Windows a port that is taken or reserved can fail with EACCES (13/10013)
+    # instead of EADDRINUSE (10048), so treat both as a conflict.
+    conflict_errnos = (errno.EADDRINUSE, errno.EACCES)
+    conflict_winerrors = (10048, 10013)
     while True:
         try:
             return socket.create_server(('127.0.0.1', port))
         except OSError as error:
-            if error.errno != errno.EADDRINUSE and getattr(error, 'winerror', None) != 10048:
+            if (error.errno not in conflict_errnos
+                    and getattr(error, 'winerror', None) not in conflict_winerrors):
                 raise
             if port == 65535:
                 raise OSError(errno.EADDRINUSE, 'No available MCP port up to 65535') from error

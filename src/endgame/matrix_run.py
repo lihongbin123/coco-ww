@@ -16,8 +16,10 @@
   → 下一队伍 → 下一队的编队页
 
 挑队: 和配队表同一套打分(planner.candidate_pools)。用户在配队表里指定了这一队的就用指定的; 稳态协议先在配队表排好的
-3 队里挑; 其余用现在还能上的人照配队表同一套排一遍(planner.auto_teams: 尽量多出队, 凑不齐一套的凑数), 挑排出来
-最强的那队。怪抗某个属性时, 能避开就避开主C是这个属性的队。
+3 队里挑; 其余用现在还能上的人照配队表同一套排一遍(planner.auto_teams: 尽量多出队, 凑不齐一套的凑数; 定了还打几队的
+只排这么多支最强的), 按出场顺序挑排在最前的那队: 奇点扩张命座低的先上垫分、高命座的放后面(planner.matrix_order),
+稳态协议强的先上(强队一队就能全通)。
+怪抗某个属性时, 能避开就避开主C是这个属性的队。
 抗性不按期写死: 每队编队前读编队页右上怪名那块(12-09 实机读到「Lv.120 飞廉之猩气动抗性」), 每期每只怪都照读到的;
 没写「X抗性」的(比如每轮最后的宝箱怪)当不抗, 直接按分数挑; 读不出也当不抗(日志 matrix team page 里有原文)。
 自己的等级低于设定的人: 默认上场时从「模板角色」里选; 设成不上场就当列表里没有他。用户另外点名的人也从模板里选。
@@ -28,8 +30,8 @@ from dataclasses import dataclass
 from src.endgame.axis_catalog import MODE_MATRIX
 from src.endgame.characters import ELEMENT_ZH, ROVER, match_member, team_zh
 from src.endgame.planner import (
-    MATRIX_LABELS, MATRIX_SINGULARITY, MATRIX_STABLE, MISSING_PICK, NATIVE_PICK, auto_teams, fill_teams, slot_id,
-    team_element,
+    MATRIX_LABELS, MATRIX_SINGULARITY, MATRIX_STABLE, MISSING_PICK, NATIVE_PICK, auto_teams, fill_teams, matrix_order,
+    slot_id, team_element,
 )
 # 大世界 / 场内(有队伍 HUD)、索拉指南 · 周期挑战、认不出: 和深塔同一套(打开索拉指南那段两个任务共用)
 from src.endgame.tower_run import PAGE_PERIODIC, PAGE_UNKNOWN, PAGE_WORLD  # noqa: F401
@@ -234,13 +236,18 @@ def field_capacity(pools, fatigue, banned=()):
     return {name: fatigue.get(name, 1) for name in names if name not in banned and fatigue.get(name, 1) > 0}
 
 
-def teams_now(pools, fatigue, banned=(), rover_form=None):
-    """用现在还能上的人照配队表同一套排(尽量多出队, 强的在前), 后面再接上排剩下的能上的队(给避抗性换着挑)。"""
+def teams_now(pools, fatigue, banned=(), rover_form=None, remaining=None, low_first=True):
+    """用现在还能上的人照配队表同一套排(尽量多出队; remaining = 还要打几队, 给了就只排这么多支最强的),
+    按出场顺序排(low_first: 奇点扩张 matrix_order 命座低的先上; 关着 = 稳态协议, 强的先上),
+    后面再接上排剩下的能上的队(给避抗性换着挑, 强的在前)。
+    没有角色库时(只在单测里)排不了队, 返回能上的队、强的在前。"""
     fieldable = [candidate for candidate in pools.ranked if can_field(candidate, fatigue, banned, rover_form)]
     if pools.roster is None:
         return fieldable
-    planned = auto_teams(fieldable, field_capacity(pools, fatigue, banned), None, pools.roster, MODE_MATRIX,
+    planned = auto_teams(fieldable, field_capacity(pools, fatigue, banned), remaining, pools.roster, MODE_MATRIX,
                          pools.options, rover_form)
+    if low_first:
+        planned = matrix_order(planned)
     seen = {id(candidate) for candidate in planned}
     return planned + [candidate for candidate in fieldable if id(candidate) not in seen]
 
@@ -260,9 +267,11 @@ def _avoid(candidates, resisted):
 
 
 def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=None, preferred=(),
-                avoid_resist=True):
+                avoid_resist=True, remaining=None):
     """这一队上谁。pools: planner.candidate_pools 的结果; fatigue: {类名: 剩余疲劳}; resisted: 怪抗的属性;
-    banned: 列表里找不到的人; preferred: 先在这几队里挑(稳态协议配队表排好的 3 队, 按顺序)。
+    banned: 列表里找不到的人; preferred: 先在这几队里挑(稳态协议配队表排好的 3 队, 按顺序);
+    remaining: 算上这队还要打几队(定了队数、「最多打几队」时), 只在最强的这么多支里按出场顺序挑; None = 打到疲劳用完。
+    出场顺序: 奇点扩张命座低的先上, 稳态协议强的先上。
     返回 (MatrixJob 或 None, 说明)。"""
     notes = []
     slot = slot_id((MODE_MATRIX, sub, number))
@@ -279,7 +288,7 @@ def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=
         groups = [[candidate for candidate in pools.natives if can_field(candidate, fatigue, banned, rover_form)]]
     else:
         groups = [[candidate for candidate in preferred if can_field(candidate, fatigue, banned, rover_form)],
-                  teams_now(pools, fatigue, banned, rover_form)]
+                  teams_now(pools, fatigue, banned, rover_form, remaining, low_first=sub != MATRIX_STABLE)]
     usable = next((group for group in groups if group), [])
     if not usable:
         notes.append('剩下的人凑不出内置代码的队' if native else '剩下的人凑不出队')

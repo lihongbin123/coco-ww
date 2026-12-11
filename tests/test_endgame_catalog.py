@@ -253,6 +253,34 @@ class CharModesTest(unittest.TestCase):
         self.assertEqual(entry.char_modes, {})
 
 
+class StandardLineupTest(unittest.TestCase):
+    """标准队(主流阵容)表: 按队伍认, 不分先后; 有漂泊者的看形态(按队友认), 形态没认出时只看人。"""
+
+    def test_table_parses_and_registered(self):
+        from src.char.CharFactory import char_dict
+        registered = {info['cls'].__name__ for info in char_dict.values()}
+        for text in catalog.STANDARD_LINEUPS:
+            with self.subTest(team=text):
+                members = text.split(',')
+                self.assertEqual(len(set(members)), 3)
+                self.assertTrue(set(members) <= registered, members)
+        teams = [frozenset(text.split(',')) for text in catalog.STANDARD_LINEUPS]
+        self.assertEqual(len(teams), len(set(teams)))  # 没有重复的
+
+    def test_lookup(self):
+        self.assertTrue(catalog.is_standard_lineup(('Suoming', 'Hsin', 'Lily')))  # 顺序无所谓
+        self.assertTrue(catalog.is_standard_lineup(('Hiyuki', 'Lucilla', 'Suisui')))
+        self.assertFalse(catalog.is_standard_lineup(('Chixia', 'Hiyuki', 'Youhu')))  # 内置标准队, 但是替代队
+        self.assertFalse(catalog.is_standard_lineup(('Hsin', 'Suoming', 'Verina')))
+        self.assertTrue(catalog.is_standard_lineup(('Qingxiao', 'Mornye', 'Denia')))  # 3.8 的新主C
+        self.assertTrue(catalog.is_standard_lineup(('Changli', 'Jinhsi', 'Verina')))  # 网上 3.8 没列, 用户说算
+        self.assertTrue(catalog.is_standard_lineup(('Zani', 'Phoebe', 'Rover'), Elements.SPECTRO))
+        kaxia =('Cartethyia', 'Ciaccona', 'Rover')
+        self.assertTrue(catalog.is_standard_lineup(kaxia, Elements.WIND))
+        self.assertFalse(catalog.is_standard_lineup(kaxia, Elements.SPECTRO))
+        self.assertTrue(catalog.is_standard_lineup(kaxia))  # 形态没认出: 只看人
+
+
 class MergeLocalTest(unittest.TestCase):
     def test_local_package_name_matches_exported_one(self):
         members = ('Douling', 'Hsin', 'Suisui')

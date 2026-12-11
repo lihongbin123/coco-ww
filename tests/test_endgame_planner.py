@@ -409,8 +409,25 @@ class MatrixTest(unittest.TestCase):
         self.assertEqual(len(members_of(stable)), len(set(members_of(stable))))
         self.assertEqual(len(single), 4)
         self.assertEqual(len(members_of(single)), len(set(members_of(single))))
-        self.assertEqual(single[0].entry.members, HSIN)  # 最强的先上(心队角色最新)
+        self.assertEqual(single[-1].entry.members, HSIN)  # 最强的放最后(都没填命座, 心队角色最新)
         self.assertTrue(set(members_of(stable)) & set(members_of(single)))
+
+    def test_healers_have_two_stamina(self):
+        """矩阵里奶位(白芷、维里奈、守岸人、莫宁、穗穗、莉莉)两点疲劳, 能上两队; 别人一点(用户 12-11)。"""
+        other = ('Hiyuki', 'Lily', 'Lucilla')  # 和心锁莉共用莉莉
+        plan = plan_matrix([axis(HSIN), axis(other)], roster_of(*HSIN, 'Hiyuki', 'Lucilla'), NO_GENERIC)
+        for sub in (planner.MATRIX_STABLE, planner.MATRIX_SINGULARITY):
+            self.assertEqual({pick.entry.members for pick in plan.picks if pick.key[1] == sub}, {HSIN, other})
+        shared = ('Hsin', 'Lucilla', 'Verina')  # 和心锁莉共用心: 只上得了一队
+        plan = plan_matrix([axis(HSIN), axis(shared)], roster_of(*HSIN, 'Lucilla', 'Verina'), NO_GENERIC)
+        self.assertEqual(len([pick for pick in plan.picks if pick.key[1] == planner.MATRIX_SINGULARITY]), 1)
+        # 手选三队都用莉莉: 前两队没事, 第三队标重人
+        teams = (HSIN, other, ('Lily', 'Lucy', 'Rebecca'))
+        manual = {f'matrix|stable|{index}': axis_id(axis(members)) for index, members in enumerate(teams, 1)}
+        plan = plan_matrix([axis(members) for members in teams], roster_of(*HSIN, *other, 'Lucy', 'Rebecca'),
+                           PlanOptions(allow_generic=False, manual=manual))
+        issues = {pick.key[2]: pick.issues for pick in plan.picks if pick.key[1] == planner.MATRIX_STABLE}
+        self.assertEqual(issues, {1: (), 2: (), 3: ('和稳态协议 第 1 队重人: 莉莉',)})
 
     def test_missing_stable_slots_are_listed(self):
         plan = plan_matrix([axis(HSIN)], roster_of(*HSIN), NO_GENERIC)
@@ -582,6 +599,98 @@ class ChainPriorityTest(unittest.TestCase):
         roster = roster_of(main, healer, chains={main: 2, healer: 2})
         self.assertGreater(planner.chain_bonus((main,), roster), planner.chain_bonus((healer,), roster))
         self.assertEqual(planner.chain_bonus((main, healer), roster_of(main, healer)), 0)  # 没填按 0 链
+
+
+class CheapChainTest(unittest.TestCase):
+    """四星、常驻五星、漂泊者几链都不算高命座(12-11): 队伍命座看主C, 6 链四星主C的队算 0 链。"""
+
+    def test_core_chain(self):
+        team = ('Chixia', 'Hiyuki', 'Youhu')  # 绯炽釉: 炽霞、绯雪都是主C
+        roster = roster_of(*team, chains={'Chixia': 6, 'Youhu': 6})
+        self.assertEqual(planner.core_chain(team, roster), 0)
+        roster.set_chain('Hiyuki', 6)
+        self.assertEqual(planner.core_chain(team, roster), 6)
+        encore = ('Baizhi', 'Encore', 'Sanhua')  # 常驻五星主C
+        self.assertEqual(planner.core_chain(encore, roster_of(*encore, chains={name: 6 for name in encore})), 0)
+        no_main = ('Iuno', 'Linnai', 'Verina')  # 没有主C: 看副C
+        self.assertEqual(planner.core_chain(no_main, roster_of(*no_main, chains={'Linnai': 2})), 2)
+        rover = ('Phoebe', 'Rover', 'Zani')
+        roster = roster_of('Phoebe', 'Zani')
+        roster.set_chain(ROVER, 6, Elements.SPECTRO)
+        self.assertEqual(planner.core_chain(rover, roster, Elements.SPECTRO), 0)
+
+    def test_support_chains(self):
+        roster = roster_of('Verina', 'ShoreKeeper', chains={'Verina': 6, 'ShoreKeeper': 2})
+        self.assertEqual(planner.chain_bonus(('Verina',), roster), 0)
+        self.assertEqual(planner.chain_bonus(('ShoreKeeper',), roster), 3)
+
+
+class StandardTeamTest(unittest.TestCase):
+    """标准队先上, 再看主C命座(12-11): 一个主C有能用的标准队(有轴或内置代码)时, 换了人的替代队排到所有标准队后面;
+    标准队用不了时替代队不往后压; 按定位凑的、凑数的不算标准队。"""
+    SUB = ('Hsin', 'Suoming', 'Verina')  # 心锁维: 心锁莉、心锁守的替代队
+
+    def test_standard_first_then_chain(self):
+        entries = [axis(HSIN, kind=KIND_NORMAL), axis(self.SUB), axis(AEMEATH, kind=KIND_NORMAL)]
+        roster = roster_of(*HSIN, *AEMEATH, 'Verina', chains={'Hsin': 6})
+        ranked, _ = rank_candidates(entries, roster, MODE_TOWER, NO_GENERIC)
+        self.assertEqual([(c.entry.members, c.standard, c.core_chain) for c in ranked],
+                         [(HSIN, True, 6), (AEMEATH, True, 0), (self.SUB, False, 6)])
+
+    def test_substitute_is_fine_without_the_standard_team(self):
+        entries = [axis(HSIN, kind=KIND_NORMAL), axis(self.SUB), axis(AEMEATH, kind=KIND_NORMAL)]
+        roster = roster_of('Hsin', 'Suoming', 'Verina', *AEMEATH, chains={'Hsin': 6})  # 没勾莉莉: 心锁莉用不了
+        ranked, _ = rank_candidates(entries, roster, MODE_TOWER, NO_GENERIC)
+        self.assertEqual([(c.entry.members, c.standard) for c in ranked], [(self.SUB, True), (AEMEATH, True)])
+        # 标准队只凑得出按定位凑的(没有轴、没有内置代码): 不算有, 替代队照样不压; 按定位凑的不算标准队
+        roster.set_owned('Lily')
+        ranked, _ = rank_candidates([axis(self.SUB), axis(AEMEATH)], roster, MODE_TOWER)
+        by_team = {c.entry.members: c for c in ranked}
+        self.assertEqual((by_team[HSIN].entry.kind, by_team[HSIN].standard), (KIND_GENERIC, False))
+        self.assertTrue(by_team[self.SUB].standard)
+        self.assertFalse(any(c.standard for c in ranked if c.entry.kind == KIND_GENERIC))
+
+    def test_tower_hardest_floors(self):
+        # 标准队里主C命座高的打最难的层: 6 链心队、2 链爱弥斯队、0 链绯雪队
+        entries = [axis(HSIN, kind=KIND_NORMAL), axis(self.SUB), axis(AEMEATH), native(HIYUKI)]
+        roster = roster_of(*ALL_OWNED, 'Verina', chains={'Hsin': 6, 'Aemeath': 2})
+        floors = [floor for floor in tower_floors() if floor.tower == planner.TOWER_MIDDLE]
+        plan = plan_tower(entries, roster, NO_GENERIC, floors=floors)
+        self.assertEqual({pick.key[2]: pick.entry.members for pick in plan.picks},
+                         {4: HSIN, 3: HSIN, 2: AEMEATH, 1: AEMEATH})
+
+    def test_wastes_upper_takes_the_standard_native(self):
+        # 绯炽釉(内置标准队, 炽霞、釉瑚是 6 链四星)以前靠命座加分压过绯洛穗; 现在绯洛穗是标准队, 四星的链不算
+        lucilla = ('Hiyuki', 'Lucilla', 'Suisui')
+        chixia = ('Chixia', 'Hiyuki', 'Youhu')
+        entries = [native(lucilla), native(chixia), axis(AEMEATH)]
+        roster = roster_of(*lucilla, *chixia, *AEMEATH, chains={'Hiyuki': 6, 'Chixia': 6, 'Youhu': 6, 'Aemeath': 6})
+        for level in (9, 10, 11, planner.WASTES_ENDLESS):
+            upper, lower = wastes_level(plan_wastes(entries, roster, NO_GENERIC), level)
+            self.assertEqual((upper.entry.members, lower.entry.members), (lucilla, AEMEATH))
+
+
+class MatrixOrderTest(unittest.TestCase):
+    """矩阵出场顺序(12-11): 奇点扩张主C 命座低的先上垫分, 高命座的放后面; 定了队数的先挑最强的那几队, 再这样排。
+    稳态协议强的先上(强队一队就能全通, 不用垫分)。"""
+
+    def setUp(self):
+        self.entries = [axis(HSIN), axis(AEMEATH), axis(HIYUKI), axis(LUCY)]
+        self.roster = roster_of(*ALL_OWNED, chains={'Hsin': 6, 'Aemeath': 2, 'Lucy': 1})
+
+    @staticmethod
+    def teams(plan, sub):
+        return [row.entry.members for row in plan.rows if row.key[1] == sub]
+
+    def test_low_chain_first(self):
+        plan = plan_matrix(self.entries, self.roster, replace(NO_GENERIC, matrix_stable=True))
+        self.assertEqual(self.teams(plan, planner.MATRIX_SINGULARITY), [HIYUKI, LUCY, AEMEATH, HSIN])
+        self.assertEqual(self.teams(plan, planner.MATRIX_STABLE), [HSIN, AEMEATH, LUCY])  # 最强的 3 队, 强的先上
+
+    def test_team_count_keeps_the_strongest(self):
+        options = replace(NO_GENERIC, matrix_teams={planner.MATRIX_SINGULARITY: 2})
+        plan = plan_matrix(self.entries, self.roster, options)
+        self.assertEqual(self.teams(plan, planner.MATRIX_SINGULARITY), [AEMEATH, HSIN])
 
 
 class ManualPickTest(unittest.TestCase):
@@ -921,7 +1030,7 @@ class FillTest(unittest.TestCase):
     """尽量多出队(用户 12-09): 有轴的队、内置标准队挑完, 剩下的人按定位凑(主C+副C+辅助), 一套凑不齐了
     (多半是辅助不够)三个一队凑数, 每队尽量有输出; 凑数排最后。没开「按定位凑」不凑。"""
 
-    EXTRA = ('Changli', 'Carlotta', 'Jinhsi', 'Zani', 'Phoebe', 'Zhezhi')  # 四个主C 两个副C, 没有辅助
+    EXTRA = ('Changli', 'Carlotta', 'Jinhsi', 'Jiyan', 'Zani', 'Phoebe', 'Zhezhi')  # 五个主C 两个副C, 没有辅助
 
     def setUp(self):
         self.entries = [axis(HSIN), axis(AEMEATH), axis(HIYUKI), axis(LUCY)]
@@ -943,12 +1052,16 @@ class FillTest(unittest.TestCase):
         plan = plan_matrix(self.entries, self.roster, PlanOptions())
         single = [row for row in plan.rows if row.key[1] == planner.MATRIX_SINGULARITY]
         self.assertTrue(all(isinstance(row, planner.TeamPick) for row in single))
-        self.assertEqual(sorted(members_of(single)), sorted(ALL_OWNED + self.EXTRA))  # 18 个人 6 队, 都上了
-        self.assertEqual([row.entry.kind for row in single], [KIND_WHEELCHAIR] * 4 + [KIND_FILL] * 2)
-        for row in single[4:]:
-            self.assertIn(CharType.MAIN_DPS, self.roles(row.entry))
-            self.assertIn('辅助不够了, 剩下的人凑一队', row.all_hints)
-            self.assertFalse(row.entry.runs_custom_code)
+        # 19 个人 7 队, 都上了; 莉莉、莫宁矩阵里有两点疲劳(奶位), 各上两队, 第二次拿去按定位凑
+        self.assertEqual(Counter(members_of(single)), Counter(ALL_OWNED + self.EXTRA + ('Lily', 'Mornye')))
+        self.assertEqual([row.entry.kind for row in single],
+                         [KIND_FILL] + [KIND_GENERIC] * 2 + [KIND_WHEELCHAIR] * 4)  # 凑数的先上垫分
+        fill = single[0]
+        self.assertEqual(self.roles(fill.entry), [CharType.MAIN_DPS] * 3)
+        self.assertTrue(any('辅助不够了, 剩下的人凑一队' in hint for hint in fill.all_hints))
+        self.assertFalse(fill.entry.runs_custom_code)
+        for row in single[1:3]:
+            self.assertTrue({'Lily', 'Mornye'} & set(row.entry.members))
         # 稳态照旧 3 队; 没开按定位凑的奇点只排有轴的 4 队
         self.assertEqual(len([row for row in plan.picks if row.key[1] == planner.MATRIX_STABLE]), 3)
         plan = plan_matrix(self.entries, self.roster, NO_GENERIC)
