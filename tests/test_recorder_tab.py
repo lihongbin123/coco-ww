@@ -211,5 +211,113 @@ class TabTest(unittest.TestCase):
         self.assertFalse(tab.grab().isNull())
 
 
+def game_data():
+    """和 run_events 同一局的游戏日志事件: 4.0 按 2 之后游戏 4.012 换到实体 2(Suoming), 带延奏;
+    5.0 Suoming 声骸 CD 中没放出来; 6~8 秒大招演出; 后台被动不画。实体 3 没认出号位, 用蓝图名。"""
+    return {
+        'v': 1, 'files': ['Client.log'], 'from': -3.0, 'to': 50.0,
+        'actors': {'1': {'bp': 'Xinyuehu', 'kind': 'Player'}, '2': {'bp': 'Suoming2', 'kind': 'Player'},
+                   '3': {'bp': 'Lili', 'kind': 'Player'}, '9': {'bp': 'MB1BossMd10011', 'kind': 'Monster'}},
+        'events': [
+            {'t': 1.51, 'k': 'skill', 'w': 1, 'id': 1, 'n': '技能1', 'how': 'in', 'd': 0.4},
+            {'t': 3.0, 'k': 'con', 'w': 1},
+            {'t': 4.012, 'k': 'use', 'w': 1},
+            {'t': 4.012, 'k': 'swap', 'w': 2, 'out': 1},
+            {'t': 5.0, 'k': 'rej', 'w': 2, 'id': 5, 'n': '召唤幻象', 'how': 'in', 'why': '技能处于CD中'},
+            {'t': 6.0, 'k': 'skill', 'w': 2, 'id': 6, 'n': '大招', 'how': 'in', 'd': 2.5},
+            {'t': 6.0, 'k': 'stop', 'w': 2, 'x': 'u', 't2': 8.0, 'n': '大招'},
+            {'t': 9.0, 'k': 'mon', 'w': 9, 's': '瘫痪'},
+            {'t': 9.5, 'k': 'skill', 'w': 3, 'id': 7, 'n': '协同攻击被动', 'how': 'trig'},
+        ],
+    }
+
+
+class GameLaneTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        from src.recorder.RecorderTab import AxisRecorderTab
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.run_path = write_run(self.folder)
+        self.game_path = os.path.splitext(self.run_path)[0] + '.game.json'
+        self.tab = AxisRecorderTab(out_dir=self.folder)
+        self.tab.resize(1176, 700)
+        self.tab.show()
+        self.addCleanup(self.tab.deleteLater)
+        self.addCleanup(self.tab.dispose)
+        for _ in range(5):
+            self.app.processEvents()
+
+    def write_game(self):
+        with open(self.game_path, 'w', encoding='utf-8') as f:
+            json.dump(game_data(), f, ensure_ascii=False)
+
+    def lane(self, kind):
+        return next(lane for lane in self.tab.canvas.lanes if lane.kind == kind)
+
+    def test_game_lane_appears_when_events_are_written(self):
+        tab = self.tab
+        tab._set_time(5.5, 'strip')
+        self.assertEqual([lane.kind for lane in tab.canvas.lanes], ['field', 'keys', 'alerts'])
+        self.assertFalse(tab.now_panel.game_label.isVisible())
+        self.write_game()
+        tab.refresh()  # 收尾十几秒后游戏日志才对上: 刷新时补进来, 光标不动
+        self.assertEqual([lane.kind for lane in tab.canvas.lanes], ['field', 'keys', 'game', 'alerts'])
+        self.assertEqual(tab.t, 5.5)
+        self.assertEqual(tab.run.game.slots, {1: 0, 2: 1})
+        # 协奏用掉不单画(换人那里写了变奏), 后台被动不画
+        self.assertEqual([e['k'] for e in self.lane('game').items],
+                         ['skill', 'con', 'swap', 'rej', 'skill', 'stop', 'mon'])
+        self.assertEqual(tab.game_action.text(), '对上游戏日志(重读)')
+        tab.now_panel.set_lanes(True)
+        self.assertEqual([lane.kind for lane in tab.canvas.lanes][:5], ['field', 'perform', 'keys', 'game', 'mouse'])
+        self.assertFalse(tab.grab().isNull())
+
+    def test_now_panel_table_and_moments(self):
+        self.write_game()
+        tab = self.tab
+        tab.refresh(force=True)
+        tab._set_time(5.0, 'strip')
+        text = tab.now_panel.game_label.text()
+        self.assertIn('Suoming 召唤幻象 没放出来: 技能处于CD中', text)
+        self.assertIn('Hsin 延奏 → Suoming 变奏入场', text)
+        tab._set_time(7.0, 'strip')
+        self.assertIn('演出中', tab.now_panel.game_label.text())
+        self.assertIn('还剩 1.00s', tab.now_panel.game_label.text())
+        rows = [row for row in tab.model.rows if row[2] == '游戏']
+        self.assertEqual(len(rows), 8)  # 后台被动不进表
+        self.assertEqual(len(tab.model.rows), len(tab.model.events))
+        self.assertTrue(any(t == 5.0 and '没放出来' in text for t, text in tab.moments))
+        self.assertTrue(any(t == 6.0 and '演出' in text for t, text in tab.moments))
+        self.assertIn('游戏日志: 出招 2', tab.summary.toolTip())
+
+    def test_tooltip_lists_same_moment(self):
+        self.write_game()
+        tab = self.tab
+        tab.refresh(force=True)
+        lane = self.lane('game')
+        swap = next(e for e in lane.items if e['k'] == 'swap')
+        self.assertIn('Hsin 延奏 → Suoming 变奏入场', tab.canvas._tooltip(lane, swap))
+        stop = next(e for e in lane.items if e['k'] == 'stop')
+        skill = next(e for e in lane.items if e['k'] == 'skill' and e['t'] == 6.0)
+        self.assertIn('Suoming 大招 演出 2.00s', tab.canvas._tooltip(lane, stop))
+        self.assertIn('(在演出里', tab.canvas._tooltip(lane, skill))
+
+    def test_manual_match_result(self):
+        from src.recorder.gamelog import GameLogError
+        tab = self.tab
+        tab._on_matched((self.run_path, GameLogError('没找到游戏日志')))
+        self.assertIsNone(tab.run.game)
+        self.assertTrue(tab.game_action.isEnabled())
+        self.write_game()
+        tab._on_matched((self.run_path, self.game_path))
+        self.assertIsNotNone(tab.run.game)
+        self.assertIn('game', [lane.kind for lane in tab.canvas.lanes])
+
+
 if __name__ == '__main__':
     unittest.main()
