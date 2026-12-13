@@ -1,0 +1,38 @@
+# coco-ww 的依赖声明, 给从源码运行的人用 (uv sync / pip)。
+#
+# - 真正锁版本的是 requirements.txt: 发布包的运行环境照它装, 在线更新也比它的哈希判断要不要下整包,
+#   所以它一个字都别随手改。这里的直接依赖钉成和它一样的版本, tests/test_pyproject.py 会核对。
+# - ok/ (改过的 ok-script) 和 pyappify/ (自己的在线更新) 在仓库里, 不从 PyPI 装;
+#   下面也列了 ok/ 自己要用的库。
+# - 版本号只是占位, coco-ww 的版本以发版为准。
+#
+# 真要换运行环境时: 先改这里的版本, 再
+#   uv pip compile pyproject.toml -o requirements.txt --python-version 3.12 --python-platform windows
+# (会按 requirements.txt 里现有的版本优先解析), 然后按发版流程打整包。
+
+[project]
+name = "coco-ww"
+version = "0.0.0"
+requires-python = "==3.12.*"
+dependencies = [
+    "dulwich==1.2.21",
+    "mcp==2.3.0",
+    "mouse==0.7.1",
+    "numpy==2.5.2",
+    "ok-pyside-minimal==6.12.0.post2",
+    "onnxocr-ppocrv5==0.0.23",
+    "opencv-python==5.0.0.93",
+    "openvino==2026.3.0",
+    "psutil==7.2.2",
+    "pycaw==20240210",
+    "pydirectinput==1.0.4",
+    "pynput==1.8.2",
+    "pywin32==311",
+    "requests==2.34.2",
+    "typing-extensions==4.16.0",
+]
+
+[tool.uv]
+# 只装依赖, 不把仓库本身打成包; 只在 Windows 上跑
+package = false
+environments = ["sys_platform == 'win32'"]
