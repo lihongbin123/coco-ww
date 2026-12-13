@@ -238,14 +238,28 @@ config = {
         'min_size': (1280, 720)
     },
     'links': {
-        # github 指向上游原项目: coco-ww 是在它的基础上裁出来的
+        # github 指向 coco-ww 自己的仓库; 上游 OKWW 列在下面「相关项目」里
         'default': {
-            'github': 'https://github.com/ok-oldking/ok-wuthering-waves',
+            'github': 'https://github.com/wk321425/coco-ww',
             'workshop': 'https://github.com/wk321425/coco-ww-char-code',
             # 「应用更新」出错 (比如运行环境变了只能整包更新) 时的下载按钮也指这里
             'download': 'https://github.com/wk321425/coco-ww/releases/latest',
+            # 关于页「加入Q群」: 群二维码里就是这个链接, 群名片上的「打开加群页」打开它
+            'qq_group': 'https://qm.qq.com/q/yoZ8KZ6EpM',
         },
     },
+    # 「加入Q群」点开的群名片: QQ 生成的二维码卡片 (从分享图裁的) + 群号; 换群时两样一起换, 链接在上面 links
+    'qq_group_card': {
+        'image': 'icons/qq_group.png',
+        'number': '1085969400',
+    },
+    # 关于页「相关项目」: 我们自己的仓库 + 上游 OKWW (不写就是 ok-script 那一串); website 是卡片上的下载按钮
+    'other_projects': [
+        {'name': '队伍工坊', 'url': 'https://github.com/wk321425/coco-ww-char-code'},
+        {'name': 'AI 做轴手册', 'url': 'https://github.com/wk321425/okww-axis'},
+        {'name': 'OKWW', 'url': 'https://github.com/ok-oldking/ok-wuthering-waves',
+         'website': 'https://ok-script.com/ok-ww/'},
+    ],
     'about': """
     <p>
     <strong>coco-ww</strong>: 基于开源项目 ok-wuthering-waves v3.8.0 裁剪, 只保留「刷 4C 声骸」和「自动战斗」
