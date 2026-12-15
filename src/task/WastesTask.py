@@ -5,6 +5,8 @@
 上半进场协奏能量满, 配队表默认给上半排内置代码(覆盖成 builtin, 别让用户自己的自定义队伍代码拿满协奏去跑启动轴),
 手选了这队的轴就用那份; 下半照配队表的轴(也能选原代码)。
 不从任务页启动, 从「自动打本」页的「开始自动海墟」启动。
+两种打法(「自动打本」页每个本各选各的, settings.mode_style): 按配队表 = 手选的队、轴、信物照用; 全自动分析 = 不看手选的,
+都交给配队自动挑。进层读到怪的抗性以后重排(手选的照旧)两种都有, 是原来就有的。
 
 12-09 实机看过(没开打): 索拉指南 → 冥歌海墟 → 禁忌海域 / 再生海域「前往」→ 地图(禁忌海域 1~6 层往下接再生海域
 7~11 层, 无尽湍渊单独一段, 右边箭头在三处跳)→ 点船身 → 海域详情;
@@ -31,7 +33,7 @@ from src.endgame.formation import (
 from src.endgame.last_runs import save_last_run
 from src.endgame.planner import WASTES_HALVES, WASTES_LABELS, WASTES_LOWER, WASTES_UPPER, plan_wastes, team_element
 from src.endgame.roster import load_roster
-from src.endgame.settings import load_settings, plan_options
+from src.endgame.settings import load_settings, mode_style, plan_options, style_label
 from src.endgame.team_code import build_overrides, ensure_local_copy, note_program_f_press, use_team_code
 from src.endgame.wastes_run import (
     CARRY_POINT, CLOSE_POINT, LEVEL_RE, MAP_DOWN, MAP_UP, MODE_BUTTON, MODE_TABS, NAME_BELOW, PAGE_DETAIL, PAGE_MAP,
@@ -164,7 +166,8 @@ class WastesTask(WWOneTimeTask, BaseCombatTask):
         settings = load_settings()
         self.roster = load_roster()  # 「自动打本」用人里勾的人(三个本共用)
         self.catalog = build_catalog()
-        self.options = plan_options(settings, MODE_WASTES)
+        self.options = plan_options(settings, MODE_WASTES)  # 全自动分析: 不看手选的队和信物(见 settings.for_style)
+        self.log_info(f'自动海墟: {style_label(mode_style(settings, MODE_WASTES))}')
         self.tokens = catalog(self.options.wastes_gold)
         plan = plan_wastes(self.catalog, self.roster, self.options)
         jobs, notes = level_jobs(plan)
@@ -665,7 +668,8 @@ class WastesTask(WWOneTimeTask, BaseCombatTask):
             self.log_info(f'{job.label} 第 {fought} 段开打: ' + ', '.join(loaded))
             if state == 'marker':
                 self.send_key('f')
-            note_program_f_press(self)
+            # 持宏队伍从启动轴第一格开始: 按了 F 就等够「F 之后等待(秒)」再开打(跟手动一样), 没按 F 不用等
+            note_program_f_press(self, pressed=state == 'marker')
             self.force_abyss_combat()
             self.combat_loop()
         return '打太久了'
@@ -708,7 +712,7 @@ class WastesTask(WWOneTimeTask, BaseCombatTask):
             except TeamChangedException:
                 self.log_info('换队了(上半打完过图到下半)')
                 self.chars = [None, None, None]
-                note_program_f_press(self)  # 下半的持宏队伍从启动轴第一格开始
+                note_program_f_press(self, pressed=False)  # 下半的持宏队伍从启动轴第一格开始(没按 F, 不用等怪)
                 continue
             except CharDeadException:
                 self.log_info('有角色倒下')

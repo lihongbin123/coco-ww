@@ -1,5 +1,8 @@
 # 运行环境(约 590 MB, 不进版本库; 丢了从旧安装版或上游 requirements.txt 重建)
 /python/
+# 从源码运行时自己建的虚拟环境 (锁版本以 requirements.txt 为准, uv.lock 不进版本库)
+/.venv/
+/uv.lock
 
 # 运行时产物
 /logs/

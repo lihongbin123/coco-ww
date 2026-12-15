@@ -183,6 +183,34 @@ class WatchdogTest(WatchdogCase):
         stopped, _ = self.run_macro(lambda t: t < 30.2, until=120, restart=lambda t: t > 0 and t % 10 == 0)
         self.assertAlmostEqual(48.0, stopped)
 
+    def test_task_can_say_the_fight_is_over(self):
+        """自动矩阵(12-14): 任务认得出结算画面(写了 fight_over), HUD 不在满 FIGHT_OVER_AFTER 秒就交回, 不等 16 秒
+        (那局心锁莉在结算画面上又按了 15 秒, 第 4 秒结算页就被按到了下一队)。任务说没打完就照旧等满 16 秒。"""
+        asked = []
+
+        class OverTask(self.task_cls):
+            ended = 33.0
+
+            def fight_over(task):
+                asked.append(task.clock.now)
+                return task.clock.now >= task.ended
+
+        original = self.task_cls
+        self.task_cls = OverTask
+        try:
+            stopped, task = self.run_macro(lambda t: t < 30.2, until=120)
+            self.assertAlmostEqual(32.0 + kit_module.FIGHT_OVER_AFTER, stopped)
+            self.assertEqual([34.0], asked)  # HUD 刚不在不到 2 秒不问
+            self.assertIn('结算画面', task.stops[0][1])
+            OverTask.ended = 1000.0
+            stopped, _ = self.run_macro(lambda t: t < 30.2, until=120)
+            self.assertAlmostEqual(48.0, stopped)
+            asked.clear()
+            stopped, _ = self.run_macro(lambda t: not (20 <= t < 32 or 34 <= t < 44), until=120)
+            self.assertIsNone(stopped)  # 大招演出: 问了也说没打完
+        finally:
+            self.task_cls = original
+
     def test_team_can_set_its_own_limit(self):
         class Strict(Holder):
             HUD_LOST_ABORT = 8.0

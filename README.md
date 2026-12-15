@@ -109,6 +109,8 @@
    .\.venv\Scripts\pip install -r requirements.txt
    ```
 
+   用 [uv](https://docs.astral.sh/uv/) 的话直接 `uv sync`（按 `pyproject.toml` 装，Python 3.12 它会自己下）。`uv sync` 装的间接依赖可能比发布包新，要完全一样就改用 `uv venv -p 3.12` 加 `uv pip sync requirements.txt`。
+
 3. 鸣潮以管理员身份运行，所以 coco-ww 也必须从**管理员终端**启动，否则发不出按键：
 
    ```powershell

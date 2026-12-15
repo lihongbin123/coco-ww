@@ -1,5 +1,5 @@
 from PySide6.QtCore import QSize, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QFontMetrics, QIcon
+from PySide6.QtGui import QDesktopServices, QFontMetrics, QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSizePolicy,
                                QVBoxLayout, QWidget)
 
@@ -9,6 +9,7 @@ from ok.ui.qt.kit.cards import Card
 from ok.ui.qt.kit.feedback import show_toast
 from ok.ui.qt.kit.labels import Label
 from ok.ui.qt.kit.layout import FlowLayout
+from ok.ui.qt.kit.popover import Popover
 from ok.ui.qt.kit.theme import theme
 from ok.ui.qt.util.app import get_localized_app_config
 from ok.ui.qt.util.pyappify_startup import display_version, get_startup_version_change
@@ -22,7 +23,7 @@ LINKS = (
     ("github", "GitHub", "github"),
     ("download", "Download", "download"),
     ("discord", "Discord", "chat"),
-    ("qq_group", "QQ群", "chat"),
+    ("qq_group", "加入Q群", "qq"),
     ("qq_channel", "QQ频道", "chat"),
     ("faq", "FAQ", "help"),
     ("share", "Share", "share"),
@@ -95,6 +96,52 @@ class ProjectCard(Card):
                                                   max(40, self.url_label.width())))
 
 
+class QQGroupPopover(Popover):
+    """「加入Q群」点开的群名片: 二维码卡片图 (手机 QQ 扫), 下面复制群号、打开加群页。"""
+
+    CARD_WIDTH = 260
+
+    def __init__(self, parent, image_path=None, number=None, url=None):
+        super().__init__(parent)
+        self.number = number
+        self.url = url
+        self.card_label = QLabel(self)
+        pixmap = QPixmap(image_path) if image_path else QPixmap()
+        if pixmap.isNull():
+            self.card_label.hide()
+        else:
+            # 缩放交给 QLabel: 它按屏幕缩放比重采样, 高分屏上二维码也清楚
+            self.card_label.setPixmap(pixmap)
+            self.card_label.setScaledContents(True)
+            self.card_label.setFixedSize(self.CARD_WIDTH, round(self.CARD_WIDTH * pixmap.height() / pixmap.width()))
+        self.copy_button = Button("复制群号", variant="secondary", size="small", parent=self)
+        self.copy_button.clicked.connect(self.copy_number)
+        self.copy_button.setVisible(bool(number))
+        self.open_button = Button("打开加群页", "link", "primary", "small", parent=self)
+        self.open_button.clicked.connect(self.open_page)
+        self.open_button.setVisible(bool(url))
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        for button in (self.copy_button, self.open_button):
+            # 两个按钮等宽铺满卡片下面那一行
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            buttons.addWidget(button, 1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(12)
+        layout.addWidget(self.card_label)
+        layout.addLayout(buttons)
+        self.setFixedWidth(self.CARD_WIDTH + 28)
+
+    def copy_number(self):
+        QApplication.clipboard().setText(self.number)
+        show_toast(self, f"已复制群号 {self.number}", tone="success")
+
+    def open_page(self):
+        QDesktopServices.openUrl(QUrl(self.url))
+        self.close_popover()
+
+
 class AboutTab(QWidget):
     def __init__(self, config, pyappify_module=None, exit_event=None, parent=None):
         super().__init__(parent)
@@ -103,6 +150,7 @@ class AboutTab(QWidget):
         self.config = config
         self.link_config = config.get('links') or {}
         self.sections = []
+        self._qq_group_popover = None
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
@@ -210,7 +258,20 @@ class AboutTab(QWidget):
 
     @staticmethod
     def _other_projects(config):
-        projects = [
+        # 应用在 config 里给了 other_projects 就只列那些 (coco-ww 列自己的仓库), 没给才用 ok-script 这一串
+        projects = config.get('other_projects')
+        if projects is None:
+            projects = AboutTab._ok_script_projects()
+
+        def normalize(url):
+            return url.strip().lower().rstrip('/') if url else ""
+
+        current = normalize(get_localized_app_config(config.get('links') or {}, 'github'))
+        return [project for project in projects if normalize(project['url']) != current]
+
+    @staticmethod
+    def _ok_script_projects():
+        return [
             {"name": "ok-script", "url": "https://github.com/ok-oldking/ok-script", "website": "https://ok-script.com/"},
             {"name": AboutTab.tr_static("ok-script App Template"), "url": "https://github.com/ok-oldking/ok-script-app",
              "website": "https://app.ok-script.com/"},
@@ -232,12 +293,6 @@ class AboutTab(QWidget):
             {"name": AboutTab.tr_static("Azur Promilia"), "url": "https://github.com/longer-sausage/OK-AzurPromilia"},
         ]
 
-        def normalize(url):
-            return url.strip().lower().rstrip('/') if url else ""
-
-        current = normalize(get_localized_app_config(config.get('links') or {}, 'github'))
-        return [project for project in projects if normalize(project['url']) != current]
-
     @staticmethod
     def tr_static(text):
         from PySide6.QtCore import QCoreApplication
@@ -255,7 +310,18 @@ class AboutTab(QWidget):
             from PySide6.QtCore import QCoreApplication
             show_toast(self, QCoreApplication.translate("LinksBar", 'Share Link copied to clipboard'), tone="success")
             return
+        if key == "qq_group" and self.config.get('qq_group_card'):
+            self.qq_group_popover().toggle(self.link_buttons[key], above=False)
+            return
         QDesktopServices.openUrl(QUrl(url))
+
+    def qq_group_popover(self):
+        """config 里配了 qq_group_card 时「加入Q群」弹的群名片, 第一次点开才建。"""
+        if self._qq_group_popover is None:
+            card = self.config.get('qq_group_card') or {}
+            self._qq_group_popover = QQGroupPopover(self, get_path_relative_to_exe(card.get('image')),
+                                                    card.get('number'), self.get_url('qq_group'))
+        return self._qq_group_popover
 
     # --- updates --------------------------------------------------------------
 

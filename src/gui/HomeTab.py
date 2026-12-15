@@ -238,26 +238,29 @@ def format_number(value):
     return str(value)
 
 
-def _with_mode(title, rehearsal, normal):
-    """副标题: 只编队不开打最要紧(不花疲劳、不开打), 开着就只写它。"""
-    return title, '只编队不开打' if rehearsal else normal
+def _with_mode(title, rehearsal, normal, auto=False):
+    """副标题: 只编队不开打最要紧(不花疲劳、不开打), 开着就只写它; 打法是全自动分析的在前面标出来。"""
+    if rehearsal:
+        return title, '只编队不开打'
+    return title, f'全自动分析(测试) · {normal}' if auto else normal
 
 
-def tower_target(copy, only='', rehearsal=False, full=False):
-    """深塔页签的目标框: (标题, 副标题)。copy 是复写到第几层 (0/2/3), only 是自动深塔的「只打这些层」。"""
+def tower_target(copy, only='', rehearsal=False, full=False, auto=False):
+    """深塔页签的目标框: (标题, 副标题)。copy 是复写到第几层 (0/2/3), only 是自动深塔的「只打这些层」;
+    auto: 自动打本页深塔的打法是全自动分析。"""
     only = str(only or '').strip()
     title = f'只打 {only}' if only else TOWER_SCOPES.get(copy, TOWER_SCOPES[0])
-    return _with_mode(title, rehearsal, '满印记的层也打' if full else '满印记的层跳过')
+    return _with_mode(title, rehearsal, '满印记的层也打' if full else '满印记的层跳过', auto)
 
 
-def matrix_target(sub, stable, max_teams=0, rehearsal=False):
+def matrix_target(sub, stable, max_teams=0, rehearsal=False, auto=False):
     """矩阵页签的目标框。stable: 自动打本页勾没勾「打稳态协议」, 没勾只打奇点扩张 (跟 MatrixTask.sub_to_run 一样)。"""
     title = sub if stable and sub in ('奇点扩张', '稳态协议') else '奇点扩张'
     try:
         count = int(max_teams or 0)
     except (TypeError, ValueError):
         count = 0
-    return _with_mode(title, rehearsal, f'最多打 {count} 队' if count > 0 else '打到疲劳用完')
+    return _with_mode(title, rehearsal, f'最多打 {count} 队' if count > 0 else '打到疲劳用完', auto)
 
 
 def level_ranges(levels):
@@ -273,11 +276,12 @@ def level_ranges(levels):
     return '、'.join(parts)
 
 
-def wastes_target(levels, rehearsal=False, skip_maxed=True):
+def wastes_target(levels, rehearsal=False, skip_maxed=True, auto=False):
     """海墟页签的目标框。levels 是自动打本页勾了的层 (1~11 和无尽湍渊)。"""
     numbers = level_ranges(levels)
     parts = ([f'{numbers} 层'] if numbers else []) + (['无尽湍渊'] if WASTES_ENDLESS in levels else [])
-    return _with_mode(' + '.join(parts) or '还没勾要打的层', rehearsal, '满分的层跳过' if skip_maxed else '满分的层也打')
+    return _with_mode(' + '.join(parts) or '还没勾要打的层', rehearsal, '满分的层跳过' if skip_maxed else '满分的层也打',
+                      auto)
 
 
 def days_ago(timestamp, now=None):
@@ -1361,20 +1365,21 @@ class HomeTab(QWidget):
     def _endgame_target(self, mode, task):
         config = task.config
         try:
-            from src.endgame.settings import matrix_stable, tower_copy, wastes_level_picks
+            from src.endgame.settings import is_auto, matrix_stable, tower_copy, wastes_level_picks
             settings = self._endgame_settings()
+            auto = is_auto(settings, mode)
         except Exception as e:  # 读不了自动打本的选项也别让主页刷新出错
             logger.debug(f'主页: 读自动打本选项失败 {e}')
             return PAGES[mode].title, ''
         rehearsal = bool(config.get(getattr(task, 'CONFIG_REHEARSAL', '只编队不开打')))
         if mode == 'tower':
             return tower_target(tower_copy(settings), config.get(getattr(task, 'CONFIG_ONLY', '只打这些层')),
-                                rehearsal, bool(config.get(getattr(task, 'CONFIG_FULL', '满印记的层也打'))))
+                                rehearsal, bool(config.get(getattr(task, 'CONFIG_FULL', '满印记的层也打'))), auto)
         if mode == 'matrix':
             return matrix_target(config.get(getattr(task, 'CONFIG_SUB', '打哪个')), matrix_stable(settings),
-                                 config.get(getattr(task, 'CONFIG_MAX', '最多打几队')), rehearsal)
+                                 config.get(getattr(task, 'CONFIG_MAX', '最多打几队')), rehearsal, auto)
         return wastes_target(wastes_level_picks(settings), rehearsal,
-                             bool(config.get(getattr(task, 'CONFIG_SKIP_MAXED', '满分的层跳过'), True)))
+                             bool(config.get(getattr(task, 'CONFIG_SKIP_MAXED', '满分的层跳过'), True)), auto)
 
     def _read_last_runs(self):
         """三个本上次的结果 (cache/endgame/last_runs.json), 文件改了才重读。"""

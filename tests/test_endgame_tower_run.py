@@ -4,6 +4,7 @@
 
 在 coco-ww 根目录跑:  python\\python.exe -X utf8 -m unittest tests.test_endgame_tower_run
 """
+import datetime
 import json
 import os
 import sys
@@ -26,10 +27,14 @@ from src.endgame.planner import (  # noqa: E402
     COPY_NONE, COPY_TO_2, TOWER_LEFT, TOWER_MIDDLE, TOWER_RIGHT, Candidate, CopiedRow, EmptySlot, ModePlan, TeamPick,
 )
 from src.endgame.axis_catalog import MODE_WASTES  # noqa: E402
-from src.endgame.settings import OPTIONS_DEFAULT, load_settings, mode_option, plan_options, with_mode_option  # noqa: E402
+from src.endgame.settings import (  # noqa: E402
+    OPTIONS_DEFAULT, STYLE_AUTO, STYLE_PLAN, load_settings, mode_option, mode_style, plan_options, with_mode_option,
+    with_mode_style,
+)
 from src.endgame.tower_run import (  # noqa: E402
     PAGE_FLOORS, PAGE_FORMATION, PAGE_OTHER_ZONE, PAGE_PERIODIC, PAGE_SELECT, PAGE_UNKNOWN, PAGE_WORLD, RESULT_FAILED,
-    RESULT_SUCCESS, Page, floor_jobs, parse_title, read_result, towers_in,
+    RESULT_SUCCESS, FloorEffect, Page, effect_slot, floor_jobs, load_effects, parse_floor_effect, parse_reset,
+    parse_title, read_result, save_effects, towers_in,
 )
 from src.task.TowerTask import (  # noqa: E402
     EXIT_TEXT, LIST_SCROLLBAR_SPAN, LIST_SCROLLBAR_THUMB_XS, LIST_SCROLLBAR_TRACK_XS, LIST_SCROLLBAR_X,
@@ -62,6 +67,63 @@ class ParseTitleTest(unittest.TestCase):
         for text, extra, page in cases:
             with self.subTest(text=text):
                 self.assertEqual(parse_title(text, extra), page)
+
+
+class FloorEffectTest(unittest.TestCase):
+    """层列表右边「深境干扰」(12-14 实机 OCR 原文, 带「挑战记录已复写」「推荐属性」和后面的挑战目标)。"""
+
+    def test_parse(self):
+        cases = [
+            ('推荐属性深境干扰敌方导电抗性和湮灭抗性降低10%，冷凝抗性和气动抗性提升10%。暴击伤害提升25%。'
+             '角色响应同奏时，自身造成导电伤害提升30%，持续20秒。挑战目标通关剩余时间90秒',
+             FloorEffect((Elements.ELECTRIC, Elements.HAVOC), (Elements.ICE, Elements.WIND), ('同奏',))),
+            ('深境干扰战斗开始60秒后，角色攻击命中敌人时会使敌人受到伤害最终提升5%，每经过5秒该效果值提升5％，'
+             '最高提升至60％。敌方全属性抗性提升15%。敌方处于异常效应状态或谐度·偏移时移除。敌方受到伤害最终提升20%。'
+             '角色造成震谐伤害最终提升100%。角色施放变奏技能时，普攻最终伤害提升50%，持续20秒。'
+             '角色附加虚湮效应后，自身造成伤害最终提升45%，持续30秒。挑战目标通关剩余时间60秒',
+             FloorEffect(systems=('异常效应', '谐度破坏'))),
+            ('挑战记录已复写深境干扰推荐属性敌方气动抗性降低10％角色造成伤害时，无视目标25%防御。'
+             '敌方拥有異常效应时，受到伤害加深20%。挑战目标通关挑战通关剩余时间90秒姚战对免',
+             FloorEffect((Elements.WIND,), (), ('异常效应',))),
+            ('深境干扰推荐属性敌方冷凝抗性降低10％角色施放变奏技能时，攻击提升20%，持续15秒；角色施放共鸣技能时，'
+             '共鸣解放伤害加成提升30%，持续5秒，重复触发刷新持续时间挑战目标通关挑战',
+             FloorEffect((Elements.ICE,))),
+            ('', FloorEffect()),
+        ]
+        for text, effect in cases:
+            with self.subTest(text=text[:20]):
+                self.assertEqual(parse_floor_effect(text), effect)
+
+    def test_challenge_list_is_not_read(self):
+        # 挑战目标、挑战对象那块的字不算(怪的名字、「气动」图标说明之类)
+        self.assertEqual(parse_floor_effect('深境干扰暴击伤害提升25%。挑战目标通关剩余时间90秒挑战对象同奏导电伤害提升'),
+                         FloorEffect())
+
+    def test_describe(self):
+        effect = FloorEffect((Elements.ELECTRIC, Elements.HAVOC), (Elements.ICE, Elements.WIND), ('同奏',))
+        self.assertEqual(effect.describe(), '利导电、湮灭 抗冷凝、气动 同奏')
+        self.assertEqual(FloorEffect().describe(), '没有属性、体系偏向')
+
+    def test_reset(self):
+        self.assertEqual(parse_reset('G距周期重置21天0小时'), datetime.timedelta(days=21))
+        self.assertEqual(parse_reset('距周期重置 3 天 12 小时'), datetime.timedelta(days=3, hours=12))
+        self.assertIsNone(parse_reset('逆境深塔'))
+
+    def test_save_and_expire(self):
+        effects = {effect_slot(TOWER_MIDDLE, 1): FloorEffect((Elements.ELECTRIC,), (Elements.ICE,), ('同奏',)),
+                   effect_slot(TOWER_LEFT, 4): FloorEffect()}
+        now = datetime.datetime(2026, 12, 14, 4, 30)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'tower_floors.json')
+            self.assertEqual(load_effects(path, now), {})  # 没读过
+            save_effects(effects, datetime.timedelta(days=21), path, now)
+            self.assertEqual(load_effects(path, now + datetime.timedelta(days=20)), effects)
+            self.assertEqual(load_effects(path, now + datetime.timedelta(days=21)), {})  # 换期作废
+            save_effects(effects, None, path, now)
+            self.assertEqual(load_effects(path, now), {})  # 不知道哪天换期的不用
+            with open(path, 'w', encoding='utf-8') as file:
+                file.write('{坏')
+            self.assertEqual(load_effects(path, now), {})
 
 
 class ReadResultTest(unittest.TestCase):
@@ -157,6 +219,39 @@ class SettingsTest(unittest.TestCase):
         self.assertNotIn(MODE_TOWER, stored['mode_options'])  # 给的是新字典, 赋回选项才存盘
         self.assertFalse(plan_options(dict(stored, mode_options=changed), MODE_TOWER).allow_advanced)
         self.assertTrue(plan_options(dict(stored, mode_options=changed), MODE_WASTES).allow_advanced)
+
+    def test_style_per_mode(self):
+        """打法每个本各存各的: 全自动分析不看手选(挑的人、轴、矩阵加删的队、海墟的信物), 深塔才按深境干扰排;
+        按配队表照原来的(手选的照用, 深塔不按干扰排)。"""
+        stored = {'manual_picks': {'tower/middle/3': 'axis-1'},
+                  'manual_teams': {'tower|middle|3': 'Hsin+Lily+Suoming'},
+                  'matrix_teams': {'stable': 1}, 'wastes_tokens': {'wastes|9|upper': '黄金信物1'},
+                  'mode_options': {MODE_TOWER: {'style': STYLE_AUTO}, MODE_MATRIX: {'style': 'nonsense'}}}
+        self.assertEqual(mode_style(stored, MODE_TOWER), STYLE_AUTO)
+        self.assertEqual(mode_style(stored, MODE_MATRIX), STYLE_PLAN)  # 存坏了: 按配队表
+        self.assertEqual(mode_style({}, MODE_WASTES), STYLE_PLAN)
+        effect = object()
+        tower = plan_options(stored, MODE_TOWER, tower_effects={'tower/middle/3': effect})
+        self.assertEqual((tower.manual, tower.teams), ({}, {}))
+        self.assertEqual(tower.tower_effects, {'tower/middle/3': effect})
+        planned = plan_options(dict(stored, mode_options={}), MODE_TOWER, tower_effects={'tower/middle/3': effect})
+        self.assertEqual(planned.manual, {'tower/middle/3': 'axis-1'})
+        self.assertEqual(planned.teams, {'tower|middle|3': 'Hsin+Lily+Suoming'})
+        self.assertEqual(planned.tower_effects, {})  # 按配队表: 原来的排法, 不按干扰排
+        self.assertEqual(plan_options(stored, MODE_MATRIX).matrix_teams, {'stable': 1})
+        auto_matrix = plan_options(dict(stored, mode_options={MODE_MATRIX: {'style': STYLE_AUTO}}), MODE_MATRIX)
+        self.assertEqual((auto_matrix.matrix_teams, auto_matrix.manual, auto_matrix.teams), ({}, {}, {}))
+        wastes = plan_options(stored, MODE_WASTES, wastes_gold=(), wastes_resist={})
+        self.assertEqual(wastes.wastes_tokens, {'wastes|9|upper': '黄金信物1'})
+        wastes = plan_options(dict(stored, mode_options={MODE_WASTES: {'style': STYLE_AUTO}}), MODE_WASTES,
+                              wastes_gold=(), wastes_resist={})
+        self.assertEqual(wastes.wastes_tokens, {})
+        changed = with_mode_style(stored, MODE_MATRIX, STYLE_AUTO)
+        self.assertEqual((changed[MODE_MATRIX], changed[MODE_TOWER]), ({'style': STYLE_AUTO}, {'style': STYLE_AUTO}))
+        self.assertEqual(stored['mode_options'][MODE_MATRIX], {'style': 'nonsense'})  # 给的是新字典
+        self.assertEqual(with_mode_style({}, MODE_WASTES, 'x')[MODE_WASTES], {'style': STYLE_PLAN})
+        both = with_mode_option({'mode_options': changed}, MODE_MATRIX, 'allow_advanced', True)
+        self.assertEqual(both[MODE_MATRIX], {'style': STYLE_AUTO, 'allow_advanced': True})  # 开关和打法互不覆盖
 
 
 class TowerTaskHelpersTest(unittest.TestCase):

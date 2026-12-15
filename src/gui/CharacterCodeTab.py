@@ -603,8 +603,19 @@ def details_member_name(member):
     return translate_ui(get_english_char_name(member.get("char")))
 
 
-def details_card_text(details):
-    return card_html(details, translate_ui, details_member_name, team_head_uri)
+def fetch_and_cache_workshop_teams():
+    """拉工坊索引(要联网, 放后台线程), 顺手存进自动打本用的那份缓存: 自动打本、队伍说明读的都是缓存, 这样两边不会一新一旧。"""
+    from src.endgame.axis_catalog import save_workshop_codes
+    codes = fetch_all_workshop_teams()
+    try:
+        save_workshop_codes(codes)
+    except OSError as e:  # 存不上不影响打开工坊
+        logger.warning(f"save workshop index cache failed: {e}")
+    return codes
+
+
+def details_card_text(details, notes_limit=None):
+    return card_html(details, translate_ui, details_member_name, team_head_uri, notes_limit=notes_limit)
 
 
 def details_description(details):
@@ -1021,7 +1032,8 @@ class ImportTeamDialog(TranslatedDialog):
 class TeamInfoDialog(TranslatedDialog):
     """The team.json an import keeps, so the author's notes stay readable after importing."""
 
-    def __init__(self, manifest, translated_team, parent=None):
+    def __init__(self, manifest, translated_team, parent=None, details=None):
+        """details: 调用方找好的配置(本地 team.json 没存时借工坊里同一份的); 不给就只看 manifest 自己的。"""
         super().__init__(parent)
         self.panel.setFixedWidth(560)
         self.set_dialog_title(self.tr("Team Info"))
@@ -1029,7 +1041,8 @@ class TeamInfoDialog(TranslatedDialog):
         self.add_field(self.tr("Author"), manifest.get("author", ""))
         self.add_field(self.tr("Version"), manifest.get("version", ""))
         self.add_field(self.tr("Team"), translated_team)
-        details = read_details(manifest)
+        if details is None:
+            details = read_details(manifest)
         if details is not None:
             self.body.addWidget(details_card_label(details, self.panel))
         else:
@@ -1713,7 +1726,7 @@ class CharacterCodeTab(CustomTab):
         members = team_workshop_members(team)
 
         def work():
-            codes = [code for code in fetch_all_workshop_teams() if workshop_code_members(code) == members]
+            codes = [code for code in fetch_and_cache_workshop_teams() if workshop_code_members(code) == members]
             infos, failed = [], []
             for code in codes:
                 try:
@@ -1767,7 +1780,15 @@ class CharacterCodeTab(CustomTab):
         item = self.team_list.currentItem()
         if self.current_team is None or item is None:
             return
-        TeamInfoDialog(read_team_manifest(self.current_team), item.text(), self.window()).exec()
+        from src.endgame.axis_catalog import manifest_details
+        manifest = read_team_manifest(self.current_team)
+        try:
+            # 新版导出窗口出来之前导入的队伍 team.json 里没有配置, 工坊里同一份(名称+作者+版本)补过的照样显示卡片
+            details = manifest_details(self.current_team, manifest)
+        except Exception as e:  # noqa: BLE001 找不到就显示原说明
+            logger.warning(f"team info details lookup failed: {e}")
+            details = None
+        TeamInfoDialog(manifest, item.text(), self.window(), details=details).exec()
 
     def _member_selected(self, index):
         if index < 0 or self.current_team is None or self.suppress_selection_guard:
@@ -2224,7 +2245,8 @@ class CharacterCodeTab(CustomTab):
             logger.warning(f"save team export draft failed: {e}")
 
     def _export_prefill(self, team, default_name):  # noqa: C901
-        """导出窗口预填: 上次导出这队填的 > 本地 team.json 的配置 > 从它的旧说明里认 > 空的。
+        """导出窗口预填: 上次导出这队填的 > 本地 team.json 的配置 > 工坊里同一份代码(名称+作者+版本)的配置
+        > 从它的旧说明里认 > 空的。
 
         作者记全局上次填的; 版本号在上一版上加 0.0.1; 命座没认出来的从自动打本的角色库补, 漂泊者形态按队友猜。
         """
@@ -2245,7 +2267,12 @@ class CharacterCodeTab(CustomTab):
                 logger.debug(f"export prefill read manifest failed: {e}")
                 manifest = {}
             description = str(manifest.get("description") or "")
-            details = read_details(manifest, class_names)
+            try:
+                from src.endgame.axis_catalog import manifest_details
+                details = manifest_details(class_names, manifest)
+            except Exception as e:  # noqa: BLE001 找不到就从旧说明里认
+                logger.debug(f"export prefill workshop details failed: {e}")
+                details = read_details(manifest, class_names)
             if details is None and description.strip():
                 details = parse_legacy_description(description, class_names)
                 if not details.get("slot_known"):
@@ -2301,7 +2328,7 @@ class CharacterCodeTab(CustomTab):
 
         # 拉索引要联网(最坏每个入口等 8 秒), 放后台, 拉到了再开对话框
         self._set_workshop_busy(True)
-        self._run_in_background(fetch_all_workshop_teams, done)
+        self._run_in_background(fetch_and_cache_workshop_teams, done)
 
     def _import_workshop_code(self, code, parent):
         if self.workshop_busy:

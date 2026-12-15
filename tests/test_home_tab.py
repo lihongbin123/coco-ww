@@ -158,6 +158,8 @@ class OnetimeCardTest(unittest.TestCase):
         self.assertEqual(home.tower_target(0, full=True), ('三座塔 12 层', '满印记的层也打'))
         self.assertEqual(home.tower_target(2, ' 深境3, 残响4 '), ('只打 深境3, 残响4', '满印记的层跳过'))
         self.assertEqual(home.tower_target(3, rehearsal=True, full=True)[1], '只编队不开打')
+        self.assertEqual(home.tower_target(3, auto=True)[1], '全自动分析(测试) · 满印记的层跳过')  # 打法是全自动分析
+        self.assertEqual(home.tower_target(3, rehearsal=True, auto=True)[1], '只编队不开打')
 
     def test_matrix_target(self):
         # 自动打本页没勾「打稳态协议」: 任务改打奇点扩张, 这里也照它写
@@ -165,12 +167,14 @@ class OnetimeCardTest(unittest.TestCase):
         self.assertEqual(home.matrix_target('稳态协议', True, 2), ('稳态协议', '最多打 2 队'))
         self.assertEqual(home.matrix_target(None, True, 'bad'), ('奇点扩张', '打到疲劳用完'))
         self.assertEqual(home.matrix_target('奇点扩张', True, 0, True)[1], '只编队不开打')
+        self.assertEqual(home.matrix_target('奇点扩张', False, auto=True), ('奇点扩张', '全自动分析(测试) · 打到疲劳用完'))
 
     def test_wastes_target(self):
         self.assertEqual(home.wastes_target((9, 10, 11, 'endless')), ('9~11 层 + 无尽湍渊', '满分的层跳过'))
         self.assertEqual(home.wastes_target((1, 3, 4)), ('1、3~4 层', '满分的层跳过'))
         self.assertEqual(home.wastes_target(('endless',), skip_maxed=False), ('无尽湍渊', '满分的层也打'))
         self.assertEqual(home.wastes_target(()), ('还没勾要打的层', '满分的层跳过'))
+        self.assertEqual(home.wastes_target((9,), auto=True), ('9 层', '全自动分析(测试) · 满分的层跳过'))
 
     def test_days_ago(self):
         now = local_time(2026, 12, 9, 10)
