@@ -244,6 +244,102 @@ class CatalogTest(unittest.TestCase):
         entry = self.entry({'scenes': []}, description='样本：61丹瑾\n位置：一号位丹瑾\n矩阵')
         self.assertEqual(entry.modes, frozenset({'matrix'}))
         self.assertEqual(entry.positions[:1], ('Danjin',))
+        self.assertIsNone(entry.details)
+
+    def test_entry_keeps_details_for_the_card(self):
+        self.assertEqual(self.entry(raw_details()).details, clean_details(raw_details(), TEAM))
+
+    @staticmethod
+    def workshop_code(details=None, name='Danjin_Rover_Shorekeeper', author='楽山', version='1.0.0'):
+        code = {'members': [loader.get_english_char_name(name_) for name_ in TEAM], 'name': name, 'author': author,
+                'version': version, 'description': '丹瑾暗主守岸人轴', 'filename': f'{name}_{author}_{version}.zip'}
+        if details is not None:
+            code['details'] = details
+        return code
+
+    def test_local_team_borrows_details_from_the_same_workshop_code(self):
+        """新版导出窗口出来之前导入的队伍: team.json 没配置, 工坊里同一份(名称+作者+版本)补过就借来显示。"""
+        codes = [self.workshop_code(raw_details())]
+        # 本地包名是「Danjin, Rover, Shorekeeper」这种写法也算同一份
+        manifest = {'name': 'Danjin, Rover, Shorekeeper', 'author': '楽山', 'version': '1.0.0', 'description': '旧说明'}
+        self.assertEqual(axis_catalog.manifest_details(TEAM, manifest, codes), clean_details(raw_details(), TEAM))
+        for changed in ({'version': '1.0.1'}, {'author': '别人'}, {'name': '另一条轴'}):
+            with self.subTest(changed=changed):
+                self.assertIsNone(axis_catalog.manifest_details(TEAM, {**manifest, **changed}, codes))
+        self.assertIsNone(axis_catalog.manifest_details(TEAM, manifest, [self.workshop_code()]))  # 工坊那份也没配置
+        own = raw_details(scenes=['general'])
+        self.assertEqual(axis_catalog.manifest_details(TEAM, {**manifest, 'details': own}, codes)['scenes'],
+                         ['general'])  # 本地自己有的优先
+
+    def test_merge_keeps_details_from_either_side(self):
+        workshop = axis_catalog.workshop_entries([self.workshop_code(raw_details())], overrides={})
+        local = [axis_catalog._entry_from_text(TEAM, axis_catalog.SOURCE_LOCAL, 'Danjin_Rover_Shorekeeper', '楽山',
+                                               '1.0.0', '旧说明', local_folder='x', is_live=True)]
+        [merged] = axis_catalog.merge_local_into_workshop(workshop, local)
+        self.assertEqual(merged.local_folder, 'x')
+        self.assertIsNotNone(merged.details)
+        old_index = axis_catalog.workshop_entries([self.workshop_code()], overrides={})
+        local_with = [axis_catalog._entry_from_text(TEAM, axis_catalog.SOURCE_LOCAL, 'Danjin_Rover_Shorekeeper', '楽山',
+                                                    '1.0.0', '旧说明', details=raw_details(), local_folder='x')]
+        [merged] = axis_catalog.merge_local_into_workshop(old_index, local_with)
+        self.assertIsNotNone(merged.details)
+
+    def test_cache_stamp_follows_the_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'workshop_codes.json'
+            self.assertIsNone(axis_catalog.workshop_cache_stamp(path))
+            axis_catalog.save_workshop_codes([self.workshop_code(raw_details())], path)
+            self.assertIsNotNone(axis_catalog.workshop_cache_stamp(path))
+            [code] = axis_catalog.load_cached_workshop_codes(path)
+            self.assertEqual(code['details']['notes'], raw_details()['notes'])
+
+    def test_same_version_packages_lend_the_details_with_the_same_title(self):
+        """同作者同版本号的两个包(进入光明的绯洛穗 2链洛 / 0链洛 都是 1.0.0): 按说明第一行借对的那份; 都对不上借第一份。"""
+        two = {**self.workshop_code(raw_details(scenes=['tower'])), 'description': '稳定轮椅轴，2链\n样本', 'filename': 'a.zip'}
+        zero = {**self.workshop_code(raw_details(scenes=['matrix'])), 'description': '稳定轮椅轴，0链\n样本',
+                'filename': 'b.zip'}
+        manifest = {'name': 'Danjin_Rover_Shorekeeper', 'author': '楽山', 'version': '1.0.0'}
+        for description, scenes in (('稳定轮椅轴，0链\n本地的说明', ['matrix']), ('稳定轮椅轴，2链', ['tower']),
+                                    ('别的说明', ['tower']), ('', ['tower'])):
+            with self.subTest(description=description):
+                details = axis_catalog.manifest_details(TEAM, {**manifest, 'description': description}, [two, zero])
+                self.assertEqual(details['scenes'], scenes)
+
+
+class EndgameTipTest(unittest.TestCase):
+    """自动打本「用哪份轴」的悬停: 带配置的显示卡片, 下面是这页自己的几行; 没配置的照旧纯文字。"""
+
+    class Book:
+        @staticmethod
+        def chain(name, rover_form=None):
+            return {'Danjin': 2, 'Rover': 6}.get(name)
+
+    def tip(self, details, warnings=()):
+        from types import SimpleNamespace
+        from src.gui.EndgameTab import EndgameTab
+        entry = axis_catalog._entry_from_text(TEAM, axis_catalog.SOURCE_WORKSHOP, 'Danjin_Rover_Shorekeeper', '楽山',
+                                              '1.0.0', '丹瑾暗主守岸人轴\n<旧说明>', details=details)
+        page = SimpleNamespace(book=self.Book())
+        page._chain_tip = EndgameTab._chain_tip.__get__(page)
+        page._details_tip = EndgameTab._details_tip.__get__(page)
+        candidate = SimpleNamespace(entry=entry, order=tuple(TEAM), warnings=list(warnings), hints=[])
+        return EndgameTab._choice_tip(page, candidate)
+
+    def test_card_with_page_lines(self):
+        text = self.tip(raw_details(notes='标题\n' + '长' * 400), warnings=['说明里<没写>模态'])
+        self.assertTrue(text.startswith('<div>'))  # 富文本: Qt 悬停按 HTML 画
+        self.assertIn('<table', text)  # 三个人的格子
+        self.assertIn('楽山 1.0.0', text)
+        self.assertIn('你的命座: ', text)
+        self.assertIn('没填命座', text)  # 守岸人没填
+        self.assertIn('说明里&lt;没写&gt;模态', text)  # 这页的提示照样转义
+        self.assertIn('长' * 300 + '…', text)  # 说明截到 300 字
+        self.assertNotIn('长' * 301, text)
+
+    def test_old_code_stays_plain_text(self):
+        text = self.tip(None)
+        self.assertFalse(text.startswith('<'))
+        self.assertIn('<旧说明>', text)
 
 
 class ExportDialogTest(unittest.TestCase):

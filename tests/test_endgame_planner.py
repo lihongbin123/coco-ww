@@ -26,6 +26,7 @@ from src.endgame.planner import (  # noqa: E402
 )
 from src.endgame import wastes_tokens  # noqa: E402
 from src.endgame.characters import ROVER, ROVER_FORMS, all_characters  # noqa: E402
+from src.endgame.tower_run import FloorEffect  # noqa: E402
 from src.endgame.roster import Roster  # noqa: E402
 
 NO_GENERIC = PlanOptions(allow_generic=False)
@@ -150,6 +151,38 @@ class BestPerTeamTest(unittest.TestCase):
         self.assertEqual(ranked, [])
         self.assertEqual(len(excluded), 2)
 
+    def test_wheelchair_first_whatever_the_bonuses(self):
+        """配好了队优先用轮椅轴(12-15 用户定): 普通轴说明写了这个本(+10)、本地有(+5), 轮椅轴作者样本命座不够、
+        要求的命座没填, 分比普通的低也挑轮椅; 进阶/椰果轴分再高也排在普通后面。"""
+        roster = roster_of(*HSIN, chains={'Hsin': 0, 'Lily': 0})  # 锁暝没填命座
+        wheel = axis(HSIN, kind=KIND_WHEELCHAIR, name='W', chain_samples={'Hsin': 6, 'Lily': 6},
+                     chain_reqs={'Suoming': 2})
+        normal = axis(HSIN, kind=KIND_NORMAL, name='N', modes=frozenset({MODE_TOWER}), local_folder='here')
+        plain = axis(HSIN, kind=KIND_NORMAL, name='P')
+        advanced = axis(HSIN, kind=KIND_ADVANCED, name='A', modes=frozenset({MODE_TOWER}), local_folder='there')
+        options = PlanOptions(allow_advanced=True)
+        scored = {entry.name: evaluate(entry, roster, MODE_TOWER, options) for entry in (wheel, normal, plain, advanced)}
+        self.assertLess(scored['W'].score, scored['N'].score)  # 只比分的话挑普通的
+        self.assertLess(scored['P'].score, scored['A'].score)  # 只比分的话进阶的比普通的高
+        [best] = best_per_team(list(scored.values()))
+        self.assertEqual(best.entry.name, 'W')
+        [best] = best_per_team([scored['P'], scored['A']])
+        self.assertEqual(best.entry.name, 'P')
+
+    def test_picked_team_uses_its_wheelchair_axis(self):
+        """只挑了人的格子、手选列表里这队的顺序: 也是轮椅轴优先。"""
+        roster = roster_of(*ALL_OWNED, chains={'Hsin': 0, 'Lily': 0})
+        wheel = axis(HSIN, kind=KIND_WHEELCHAIR, name='W', chain_samples={'Hsin': 6, 'Lily': 6},
+                     chain_reqs={'Suoming': 2})
+        normal = axis(HSIN, kind=KIND_NORMAL, name='N', modes=frozenset({MODE_MATRIX}), local_folder='here')
+        slot = 'matrix|stable|1'
+        plan = plan_matrix([normal, wheel, axis(AEMEATH)], roster,
+                           PlanOptions(allow_generic=False, teams={slot: planner.team_value(HSIN)}))
+        self.assertEqual([candidate.entry.name for candidate in plan.choices if candidate.entry.members == HSIN],
+                         ['W', 'N'])
+        first = next(row for row in plan.rows if row.key == (MODE_MATRIX, planner.MATRIX_STABLE, 1))
+        self.assertEqual((first.entry.name, first.manual), ('W', True))
+
 
 class GenericTest(unittest.TestCase):
     def test_one_of_each_role(self):
@@ -223,6 +256,53 @@ class TowerTest(unittest.TestCase):
         floors = [floor for floor in tower_floors() if floor.tower == planner.TOWER_MIDDLE]
         plan = plan_tower(self.entries, self.roster, NO_GENERIC, floors=floors)
         self.assertEqual([row.key[1] for row in plan.rows], [planner.TOWER_MIDDLE] * 4)
+
+
+class TowerEffectTest(unittest.TestCase):
+    """每层的深境干扰(12-14 这期深境之塔: 1~2 层导电、湮灭抗性降低, 冷凝、气动抗性提升, 同奏; 3~4 层异常效应、谐度破坏)。"""
+    UPPER = FloorEffect(favored=(Elements.ELECTRIC, Elements.HAVOC), disfavored=(Elements.ICE, Elements.WIND),
+                        systems=('同奏',))
+    LOWER = FloorEffect(systems=('异常效应', '谐度破坏'))
+
+    def setUp(self):
+        self.entries = [axis(HSIN), axis(AEMEATH)]
+        self.roster = roster_of(*HSIN, *AEMEATH, *HIYUKI)
+        self.floors = [floor for floor in tower_floors() if floor.tower == planner.TOWER_MIDDLE]
+
+    def options(self, first, second, **extra):
+        effects = {slot_id((MODE_TOWER, planner.TOWER_MIDDLE, floor)): first if floor <= 2 else second
+                   for floor in (1, 2, 3, 4)}
+        return replace(NO_GENERIC, tower_effects=effects, **extra)
+
+    def teams(self, plan):
+        return {pick.key[2]: pick.entry.members for pick in plan.picks}
+
+    def test_teams_go_where_they_fit(self):
+        plan = plan_tower(self.entries, self.roster, self.options(self.UPPER, self.LOWER), floors=self.floors)
+        self.assertEqual(self.teams(plan), {1: HSIN, 2: HSIN, 3: AEMEATH, 4: AEMEATH})
+        plan = plan_tower(self.entries, self.roster, self.options(self.LOWER, self.UPPER), floors=self.floors)
+        self.assertEqual(self.teams(plan), {1: AEMEATH, 2: AEMEATH, 3: HSIN, 4: HSIN})
+
+    def test_affinity(self):
+        hsin, aemeath = (evaluate(axis(team), self.roster, MODE_TOWER) for team in (HSIN, AEMEATH))
+        options = self.options(self.UPPER, self.LOWER)
+        upper, lower = (MODE_TOWER, planner.TOWER_MIDDLE, 1), (MODE_TOWER, planner.TOWER_MIDDLE, 3)
+        self.assertEqual(planner.tower_affinity(hsin, upper, options),
+                         planner.TOWER_FAVOR_BONUS + planner.TOWER_SYSTEM_BONUS)  # 导电 + 同奏
+        self.assertEqual(planner.tower_affinity(aemeath, upper, options), 0)
+        self.assertEqual(planner.tower_affinity(aemeath, lower, options), planner.TOWER_SYSTEM_BONUS)
+        self.assertEqual(planner.tower_affinity(hsin, lower, NO_GENERIC), 0)  # 没读到干扰
+        hiyuki = evaluate(axis(HIYUKI), self.roster, MODE_TOWER)
+        self.assertEqual(planner.tower_affinity(hiyuki, upper, options), -planner.TOWER_RESIST_PENALTY)
+
+    def test_manual_pick_against_resist_is_flagged(self):
+        slot = slot_id((MODE_TOWER, planner.TOWER_MIDDLE, 1))
+        options = self.options(self.UPPER, self.LOWER, teams={slot: planner.team_value(HIYUKI)})
+        plan = plan_tower(self.entries + [axis(HIYUKI)], self.roster, options, floors=self.floors)
+        row = next(pick for pick in plan.picks if pick.key[2] == 1)
+        self.assertEqual(row.entry.members, HIYUKI)  # 手选的照用
+        self.assertIn('这层冷凝抗性提升', row.all_hints)
+        self.assertFalse(any('抗性' in hint for pick in plan.picks if pick.key[2] != 1 for hint in pick.all_hints))
 
 
 class TowerCopyTest(unittest.TestCase):
@@ -1105,6 +1185,80 @@ class FillTest(unittest.TestCase):
         upper, lower = wastes_level(plan_wastes([native(HSIN)], roster, PlanOptions()))
         self.assertEqual((upper.entry.members, lower.entry.kind), (HSIN, KIND_FILL))
         self.assertEqual(set(lower.entry.members), {'Jinhsi', 'Zhezhi', 'Changli'})
+
+
+class SamePackageTitlesTest(unittest.TestCase):
+    """同一作者同一队、包名也一样(导出窗口默认填三个人的类名)、说明第一行(标题)不一样的几条轴 ——
+    楽山的绯洛穗 4R22居 1.0.0 / 启动5居循环4居 1.0.1 / 启动3居循环4居 1.1.1: 手选列表里都列, 记得住选的是哪份;
+    自动排还是只挑包名的最新版; 12-15 以前存的不带标题的 id 照旧认(认最新版)。"""
+
+    def setUp(self):
+        self.iai22 = self.fls('绯洛穗4R22居', '1.0.0', timestamp=9)  # 时间最新: 分一样时排在最前
+        self.five = self.fls('启动5居循环4居', '1.0.1', timestamp=2)
+        self.three_old = self.fls('启动3居循环4居', '1.1.0', timestamp=1)  # 1.1.1 的旧版
+        self.three = self.fls('启动3居循环4居', '1.1.1', timestamp=3)
+        self.entries = [self.iai22, self.five, self.three_old, self.three, axis(HSIN), axis(AEMEATH)]
+        self.roster = roster_of(*ALL_OWNED)
+
+    @staticmethod
+    def fls(title, version, **extra):
+        return axis(HIYUKI, kind=KIND_NORMAL, name='Hiyuki_Lucilla_Suisui', version=version,
+                    description=f'{title}\n一条测试用的轴, 说明写得够长', **extra)
+
+    @staticmethod
+    def first(plan):
+        return next(row for row in plan.rows if row.key == (MODE_MATRIX, planner.MATRIX_STABLE, 1))
+
+    def plan(self, manual=None, teams=None):
+        return plan_matrix(self.entries, self.roster, PlanOptions(allow_generic=False, manual=manual or {},
+                                                                  teams=teams or {}))
+
+    def test_every_title_is_listed_and_auto_is_unchanged(self):
+        plan = self.plan()
+        mine = [candidate for candidate in plan.choices if candidate.entry.members == HIYUKI]
+        self.assertEqual({candidate.entry.version: candidate.superseded for candidate in mine},
+                         {'1.0.0': True, '1.0.1': True, '1.1.1': False})  # 1.1.0 和 1.1.1 标题一样, 只留新的
+        self.assertEqual(len({axis_id(candidate.entry) for candidate in mine}), 3)
+        [auto] = [candidate for candidate in plan.candidates if candidate.entry.members == HIYUKI]
+        self.assertEqual(auto.entry.version, '1.1.1')
+        self.assertEqual(axis_id(self.three_old), axis_id(self.three))  # 同一条轴出了新版照样认
+
+    def test_pick_an_older_title(self):
+        slot = 'matrix|stable|1'
+        first = self.first(self.plan({slot: axis_id(self.iai22)}))
+        self.assertEqual((first.entry.version, first.manual, first.issues), ('1.0.0', True, ()))
+        self.assertEqual(planner.current_axis_value(axis_id(self.iai22), first), axis_id(self.iai22))
+        team = {slot: planner.team_value(HIYUKI)}
+        first = self.first(self.plan({slot: axis_id(self.five)}, team))
+        self.assertEqual((first.entry.version, first.manual, first.issues), ('1.0.1', True, ()))
+        first = self.first(self.plan(teams=team))  # 只挑了人: 跟以前一样用最新版(22居 时间新、排在前面也不挑)
+        self.assertEqual((first.entry.version, first.issues), ('1.1.1', ()))
+
+    def test_ids_saved_without_titles_still_work(self):
+        legacy = planner._legacy_axis_id(self.iai22)
+        self.assertEqual(legacy, planner._legacy_axis_id(self.three))  # 以前这几份是同一个 id
+        slot = 'matrix|stable|1'
+        for teams in ({}, {slot: planner.team_value(HIYUKI)}):
+            with self.subTest(teams=teams):
+                first = self.first(self.plan({slot: legacy}, teams))
+                self.assertEqual((first.entry.version, first.manual, first.issues), ('1.1.1', True, ()))
+                self.assertEqual(planner.current_axis_value(legacy, first), axis_id(self.three))  # 下拉里勾上它
+        # 说明第一行后来改了: 认同一个包名的最新版, 不算「没了」
+        renamed = axis_id(self.fls('改名以前的标题', '1.0.0'))
+        first = self.first(self.plan({slot: renamed}))
+        self.assertEqual((first.entry.version, first.issues), ('1.1.1', ()))
+        self.assertEqual(planner.current_axis_value(renamed, first), axis_id(self.three))
+        for value in ('', planner.NATIVE_PICK):
+            self.assertEqual(planner.current_axis_value(value, first), value)
+        self.assertTrue(planner.axis_fits_team(axis_id(self.iai22), HIYUKI))
+        self.assertFalse(planner.axis_fits_team(axis_id(self.iai22), HSIN))
+
+    def test_entries_in_use_keeps_same_version_packages_apart(self):
+        two = axis(HIYUKI, author='进入光明', description='稳定轮椅轴，2链洛\n一条测试用的轴, 说明写得够长')
+        zero = replace(two, description='稳定轮椅轴，0链洛\n一条测试用的轴, 说明写得够长')
+        plan = planner.ModePlan(MODE_MATRIX, rows=[mock.Mock(entry=entry) for entry in (two, zero, two)])
+        with mock.patch.object(planner.ModePlan, 'picks', property(lambda self: self.rows)):
+            self.assertEqual(plan.entries_in_use(), [two, zero])
 
 
 if __name__ == '__main__':

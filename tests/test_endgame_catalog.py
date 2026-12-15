@@ -302,5 +302,46 @@ class MergeLocalTest(unittest.TestCase):
         self.assertIs(merged[1], other)
 
 
+class MergeSameVersionTest(unittest.TestCase):
+    """同作者同版本号的两个包(进入光明的绯洛穗 2链洛 / 0链洛 都叫 Hiyuki_Lucilla_Suisui 1.0.0):
+    各对各的本地目录, 不能两份都跑同一份代码。"""
+    MEMBERS = ('Hiyuki', 'Lucilla', 'Suisui')
+    TWO = '4R首4居循环3居合稳定轮椅轴，2链洛'
+    ZERO = '4R首4居循环3居合稳定轮椅轴，0链洛'
+
+    def workshop(self):
+        return workshop_entries([
+            code(self.MEMBERS, name='Hiyuki_Lucilla_Suisui', author='进入光明', description=f'{title}\n样本：62绯雪',
+                 filename=filename) for title, filename in ((self.TWO, 'two.zip'), (self.ZERO, 'zero.zip'))],
+            overrides={})
+
+    def local(self, title, folder, **extra):
+        return AxisEntry(members=self.MEMBERS, source=SOURCE_LOCAL, kind=KIND_WHEELCHAIR, name='Hiyuki_Lucilla_Suisui',
+                         author='进入光明', version='1.0.0', description=f'{title}\n样本：62绯雪', local_folder=folder,
+                         **extra)
+
+    def test_each_package_gets_its_own_folder(self):
+        two, zero = self.workshop()
+        self.assertEqual(two.identity(), zero.identity())
+        zero_local, two_local = self.local(self.ZERO, 'v/_1.0.0_2'), self.local(self.TWO, 'v/_1.0.0')
+        merged = merge_local_into_workshop([two, zero], [zero_local, two_local])  # 本地顺序反过来也对得上
+        self.assertEqual([entry.local_folder for entry in merged], ['v/_1.0.0', 'v/_1.0.0_2'])
+
+    def test_only_one_package_downloaded(self):
+        two, zero = self.workshop()
+        merged = merge_local_into_workshop([two, zero], [self.local(self.ZERO, 'v/_1.0.0_2')])
+        self.assertEqual([entry.local_folder for entry in merged], [None, 'v/_1.0.0_2'])  # 2链洛不借 0链洛的目录
+
+    def test_local_description_rewritten(self):
+        """本地说明改过(标题对不上): 还按包名版本对, 只对还没被认走的; 生效的优先。"""
+        two, zero = self.workshop()
+        mine = self.local('进入光明的绯洛穗（2链洛）, 本地改过说明', 'v/mine')
+        live = self.local('进入光明的绯洛穗（2链洛）, 本地改过说明', 'custom_teams/Hiyuki__Lucilla__Suisui', is_live=True)
+        merged = merge_local_into_workshop([two, zero], [self.local(self.ZERO, 'v/_1.0.0_2'), mine, live])
+        self.assertEqual([entry.local_folder for entry in merged],
+                         ['custom_teams/Hiyuki__Lucilla__Suisui', 'v/_1.0.0_2'])
+        self.assertTrue(merged[0].is_live)
+
+
 if __name__ == '__main__':
     unittest.main()
