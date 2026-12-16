@@ -60,6 +60,7 @@ RESULT_BOX = (0.05, 0.05, 0.95, 0.95)
 RESULT_TEXT = re.compile(r'挑战成功|挑戰成功|挑战失败|挑戰失敗|挑战结束|挑戰結束|本次积分|本次積分|结算|結算|时间耗尽|時間耗盡')
 RETURN_TEXT = re.compile(r'^\s*(返回|确认|確認|确定|確定|返回海墟|返回海域|返回地图|离开|離開)\s*$')
 DESTRUCTIVE_TEXT = re.compile(r'重置|清空|清除|放弃|放棄')
+WORSE_TEXT = re.compile(r'低于|低於|不如|少于|少於|较低|較低')
 MAP_WHEEL_POINT = (1280, 720)
 MAP_STEPS = 24  # 找一层最多读几次地图(滚、跳箭头都算)
 MAP_LOST_MAX = 3  # 一层都认不出: 跳出去再跳回这段开头, 最多这么多次
@@ -108,6 +109,12 @@ class WastesTask(WWOneTimeTask, BaseCombatTask):
     handle_overwrite_dialog = TowerTask.handle_overwrite_dialog
     handle_result_dialogs = TowerTask.handle_result_dialogs
     leave_arena = TowerTask.leave_arena
+    fight_over = TowerTask.fight_over  # 结算页的「挑战结束」也在深塔看的那个框里
+    _over_checked = 0.0
+
+    def keep_new_record(self, text):
+        """海墟问不问覆盖、框长什么样还没见过: 字上说这次更差才不覆盖(深塔是数印记)。"""
+        return not WORSE_TEXT.search(text)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -660,6 +667,7 @@ class WastesTask(WWOneTimeTask, BaseCombatTask):
             # 持宏队伍从启动轴第一格开始: 按了 F 就等够「F 之后等待(秒)」再开打(跟手动一样), 没按 F 不用等
             note_program_f_press(self, pressed=state == 'marker')
             self.force_abyss_combat()
+            self.lock_first_target()
             self.combat_loop()
         return '打太久了'
 
@@ -702,6 +710,7 @@ class WastesTask(WWOneTimeTask, BaseCombatTask):
                 self.log_info('换队了(上半打完过图到下半)')
                 self.chars = [None, None, None]
                 note_program_f_press(self, pressed=False)  # 下半的持宏队伍从启动轴第一格开始(没按 F, 不用等怪)
+                self.lock_first_target()
                 continue
             except CharDeadException:
                 self.log_info('有角色倒下')

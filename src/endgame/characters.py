@@ -81,6 +81,12 @@ CHEAP_CHAINS = FOUR_STARS | frozenset({
     'Calcharo', 'Encore', 'Jianxin', 'Lingyang', 'Verina',
     'Rover',
 })
+# 角色新旧看框架的登记顺序(planner.release_rank); 登记的位置和上线先后对不上的, 在这里写他排在谁后面。
+# 12-17 照 nanoka 上游戏头像的编号核对的(秧秧·玄翎登记在秧秧后面, 以前被当成最老的角色)
+RELEASE_AFTER = {
+    'ShoreKeeper': 'Xiangliyao', 'Lumi': 'Camellya', 'Denia': 'Aemeath', 'YangYangSp': 'Rebecca',
+    'Suisui': 'YangYangSp',
+}
 # 终焉矩阵里有两点疲劳的人(能上两队; 用户 12-11 说的奶位), 别人一点。稳态、奇点各算各的
 MATRIX_TWO_STAMINA = frozenset({'Baizhi', 'Verina', 'ShoreKeeper', 'Mornye', 'Suisui', 'Lily'})
 

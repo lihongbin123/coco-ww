@@ -1035,7 +1035,7 @@ class ArenaTest(unittest.TestCase):
             wait_result=lambda: Page(PAGE_RESULT) if result_page else None, next_frame=lambda: None,
             read_page=lambda: Page(PAGE_RESULT if over else PAGE_WORLD), in_team=lambda: (in_arena, 0, 3),
             ocr=lambda *args, **kwargs: list(self.RESULT_TEXTS), total_before=total_before, slot_record=0,
-            retrying=False, died=None, restarts=0, restart_off=False)
+            retrying=False, died=None, restarts=0, restart_off=False, lock_first_target=lambda: calls.append('锁怪'))
 
         def combat_loop():
             calls.append('打')
@@ -1061,11 +1061,12 @@ class ArenaTest(unittest.TestCase):
         result, calls = self.fight(ARENA_MARKER)
         self.assertEqual((result.team_score, result.total), (6264, 182814))
         # 站到开战标记上先等 5 秒再按 F(12-15 用户要的); 结算页总积分读两次一样才算(中间隔 0.3 秒)
-        self.assertEqual(calls, ['走过去', ('等', PRE_FIGHT_WAIT), 'f', '记成按了 F', '开战', '打',
+        self.assertEqual(calls, ['走过去', ('等', PRE_FIGHT_WAIT), 'f', '记成按了 F', '开战', '锁怪', '打',
                                  ('等', RESULT_READ_INTERVAL)])
         self.assertEqual(PRE_FIGHT_WAIT, 5)
         result, calls = self.fight(ARENA_RUNNING)
-        self.assertEqual(calls, ['记成开打(没按 F)', '开战', '打', ('等', RESULT_READ_INTERVAL)])  # 计时在走: 不走、不等、不按 F
+        # 计时在走: 不走、不等、不按 F
+        self.assertEqual(calls, ['记成开打(没按 F)', '开战', '锁怪', '打', ('等', RESULT_READ_INTERVAL)])
         self.assertEqual(self.fight(None), ('没进场或没找到开战标记', ['3_no_marker']))
         self.assertEqual(self.fight(ARENA_MARKER, walked=False)[0], '走不到开战标记')
         self.assertEqual(self.fight(ARENA_MARKER, result_page=False)[0], '没认出结算页')
@@ -1079,7 +1080,7 @@ class ArenaTest(unittest.TestCase):
 
     def test_restart_when_someone_falls(self):
         """有人倒了直接重开(场内 esc 菜单「重新挑战」), 重开以后照样走过去、等 5 秒、按 F。"""
-        round_ = ['走过去', ('等', PRE_FIGHT_WAIT), 'f', '记成按了 F', '开战', '打']
+        round_ = ['走过去', ('等', PRE_FIGHT_WAIT), 'f', '记成按了 F', '开战', '锁怪', '打']
         result, calls = self.fight(ARENA_MARKER, deaths=('丹瑾',))
         self.assertEqual(result.team_score, 6264)
         self.assertEqual(calls, round_ + ['重开'] + round_ + [('等', RESULT_READ_INTERVAL)])
@@ -1101,7 +1102,7 @@ class ArenaTest(unittest.TestCase):
     def test_no_restart_once_the_fight_is_over(self):
         """倒人的时候已经出结算页了: 不按 esc、不重开, 照常读分。"""
         result, calls = self.fight(ARENA_RUNNING, deaths=('丹瑾',), over=True)
-        self.assertEqual(calls, ['记成开打(没按 F)', '开战', '打', ('等', RESULT_READ_INTERVAL)])
+        self.assertEqual(calls, ['记成开打(没按 F)', '开战', '锁怪', '打', ('等', RESULT_READ_INTERVAL)])
         self.assertEqual((result.team_score, self.task.restarts, self.task.restart_off), (6264, 0, True))
 
     def wait_result(self, timers, fighting, died=None):

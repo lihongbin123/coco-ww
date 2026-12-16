@@ -222,6 +222,11 @@ class EndgameTabTest(unittest.TestCase):
         tab.options['manual_teams'] = {slot: team_value(other)}
         tab._replan()
         self.assertEqual(set(row_of(first.key).entry.members), set(other))
+
+        def slot_text():
+            return tab.plan_table.item(tab.plan.rows.index(row_of(first.key)), 0).text()
+
+        self.assertIn('(手选)', slot_text())
         self.assertEqual(tab.style_combo.currentText(), STYLE_PLAN)
         self.assertTrue(all(widget.isHidden() for widget in tab.matrix_retry_widgets))
         self.assertEqual(tab.matrix_caption.text(), RUN_CAPTIONS[MODE_MATRIX][STYLE_PLAN])
@@ -232,6 +237,7 @@ class EndgameTabTest(unittest.TestCase):
         tab.style_combo.setCurrentText(style_label(STYLE_AUTO))
         self.assertEqual(mode_style(tab.options, MODE_MATRIX), STYLE_AUTO)
         self.assertEqual(set(row_of(first.key).entry.members), set(first.entry.members))  # 不看手选的
+        self.assertNotIn('(手选)', slot_text())
         self.assertEqual(tab.options['manual_teams'], {slot: team_value(other)})  # 手选的留着
         self.assertTrue(tab.auto_button.isHidden())
         self.assertTrue(tab.add_team_buttons[MATRIX_SINGULARITY].isHidden())

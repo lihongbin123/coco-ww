@@ -21,17 +21,22 @@ import numpy as np  # noqa: E402
 from src.char.BaseChar import Elements  # noqa: E402
 from src.endgame.formation import (  # noqa: E402
     BUFF_CARD_LEFTS, BUFF_CARD_WIDTH, BUFF_CONFIRM_REF, BUFF_SLOT_BOX, CARD_COLUMNS, ELEMENT_HUES, HEAD_FOLDER, MATRIX_FATIGUE_BOX, MODE_CARD_LEFTS, MODE_SIDE_XS,
-    MODE_SIDE_Y, PREVIEW_CENTERS, TEAM_CIRCLES, UNKNOWN_MEMBER, VARIANT_FOLDER, HeadLibrary, Recognized, badge_box,
+    MODE_SIDE_Y, PREVIEW_CENTERS, RECORD_XS, RECORD_YS, TEAM_CIRCLES, UNKNOWN_MEMBER, VARIANT_FOLDER, HeadLibrary,
+    Recognized, badge_box,
     buff_confirm_enabled, buff_pending, buff_slot_filled, card_at, card_click_point, card_crop, card_element, card_exhausted, circle_filled,
     fatigue_box, fatigue_mask_image, fatigue_ocr_image, find_card, list_cards, list_scrollbar, list_signature,
     mode_icon_point, mode_label_box, mode_selected_side, parse_fatigue, parse_mode_label, plan_team_changes,
-    preview_names, read_preview, read_team_circles, same_list, scan_cards, scrollbar_page_down, selected_cards,
+    preview_names, read_preview, read_record_team, read_team_circles, same_list, scan_cards, scrollbar_page_down,
+    selected_cards,
     unknown_cards,
 )
 from src.endgame.formation import (  # noqa: E402
     LIST_TAB_CENTERS, MATRIX_LEVEL_BOX, TAB_OWN, TAB_PRESET, TAB_TEMPLATE, level_box, list_tab, parse_level,
 )
 from src.endgame.formation import MATRIX_MODE_BUTTON, matrix_mode_button_shown  # noqa: E402
+from src.endgame.formation import (  # noqa: E402
+    TOWER_ARROW_BOX, TOWER_FATIGUE_BOXES, parse_tower_fatigue, tower_fatigue_arrow, tower_fatigue_boxes,
+)
 from src.endgame.formation import CARD_FOLDER, FACE_MIN_SCORE, _rank, _Template, match_scale  # noqa: E402
 
 GOLD_BGR =tuple(int(value) for value in cv2.cvtColor(np.uint8([[[25, 110, 240]]]), cv2.COLOR_HSV2BGR)[0, 0])
@@ -121,6 +126,23 @@ class CardTest(unittest.TestCase):
             if name:
                 paste_head(frame, self.library, name, cx - 72, cy - 72, 144)
         self.assertEqual(preview_names(read_preview(frame, self.names, self.library)), ('Hsin', 'Lily', None))
+
+    def test_record_team(self):
+        """深塔层列表每层的三个小圆头像: 只露出头像中间一块, 大小、偏多少每人不一样。空位不算人。"""
+        page = blank(value=90)
+        for floor, slot, name, size, shift in ((1, 0, 'Hsin', 124, 3), (1, 2, 'Lily', 134, -10), (3, 1, 'Hsin', 116, 0)):
+            cx, cy = RECORD_XS[slot], RECORD_YS[floor]
+            plain = page.copy()
+            paste_head(page, self.library, name, cx + shift - size // 2, cy - size // 2, size)
+            shown = cv2.circle(np.zeros(page.shape[:2], np.uint8), (cx, cy), 46, 255, -1)
+            page[shown == 0] = plain[shown == 0]
+            cv2.circle(page, (cx, cy), 58, (220, 220, 220), 3)
+        for width in (2560, 1920, 1280):
+            frame = cv2.resize(page, (width, width * 9 // 16), interpolation=cv2.INTER_AREA)
+            for floor, team in {1: ('Hsin', 'Lily'), 2: (), 3: ('Hsin',), 4: ()}.items():
+                with self.subTest(width=width, floor=floor):
+                    self.assertEqual(read_record_team(frame, floor, self.names, self.library), team)
+        self.assertEqual(read_record_team(page, 1, ['Suisui', 'Lily'], self.library), ('Lily',))  # 没给的人不猜
 
 
 class ElementTest(unittest.TestCase):
@@ -533,6 +555,42 @@ class MatrixFormationTest(unittest.TestCase):
         self.fatigue_mark(frame, 566, 522, 26)  # 黄的: 还有疲劳
         self.assertFalse(card_exhausted(frame, 566, 522))
         self.assertEqual(fatigue_box(354, 522), (354 + 112, 522 + 128, 354 + 186, 522 + 180))
+
+    def test_tower_fatigue(self):
+        """深塔卡上「⚡10 ❯ ⚡6」(12-17 实机, 这层扣 4 点): 左右各读两遍的原文。"""
+        cases = [
+            (['10', '110'], ['16', '16'], 10), (['+10', '10'], ['46', '16'], 10), (['y1ō', '110'], ['46', '16'], 10),
+            (['10', ''], ['46', 'F6'], 10), (['', '17'], ['43', '13'], 7), (['7', '47'], ['13', '3'], 7),
+            (['4', '24'], ['10', '40'], 4), (['94', '4'], ['40', '10'], 4), (['44', '14'], ['10', '10'], 4),
+            (['', ''], ['2', '42'], 2), (['-', ''], ['72', '\\2'], 2),  # 记录里的人只写一个数
+            (['', ''], ['', ''], None), ([], [], None),
+        ]
+        for lefts, rights, left in cases:
+            with self.subTest(lefts=lefts, rights=rights):
+                self.assertEqual(parse_tower_fatigue(lefts, rights, 4), left)
+        self.assertEqual(parse_tower_fatigue(['1'], ['0'], 1), 1)  # 扣 1 点的层
+        # 左边没读出来但中间有箭头: 写的是两个数(菲比 1080p 实读), 别当成只剩 5
+        self.assertEqual(parse_tower_fatigue(['', ''], ['45', '$F5r'], 5, arrow=True), 10)
+        self.assertEqual(parse_tower_fatigue(['', ''], ['45', '$F5r'], 5), 5)
+        boxes = tower_fatigue_boxes(354, 522)
+        self.assertEqual(boxes[0], tuple(value + (354, 522)[index % 2]
+                                         for index, value in enumerate(TOWER_FATIGUE_BOXES[0])))
+        self.assertLess(boxes[0][2], boxes[1][0])
+
+    def test_tower_fatigue_arrow(self):
+        """两个数中间的白箭头: 三种分辨率都认得; 没箭头、盖着暗带的白头发、黄字都不算。"""
+        x1, y1, x2, y2 = TOWER_ARROW_BOX
+        for width in (2560, 1920, 1280):
+            with self.subTest(width=width):
+                k = width / 2560
+                frame = blank(width, 60)
+                self.assertFalse(tower_fatigue_arrow(frame, 354, 522))
+                frame[int((522 + y1) * k):int((522 + y2) * k), int((354 + x1) * k):int((354 + x2) * k)] = (170, 175, 180)
+                self.assertFalse(tower_fatigue_arrow(frame, 354, 522))
+                points = np.array([(110, 140), (122, 154), (110, 168)], np.float32) + (354, 522)
+                cv2.polylines(frame, [np.int32(points * k)], False, (255, 255, 255), max(1, round(5 * k)))
+                self.assertTrue(tower_fatigue_arrow(frame, 354, 522))
+        self.assertFalse(tower_fatigue_arrow(blank(), 354, 1440))  # 出了画面
 
     def test_parse_fatigue_and_ocr_image(self):
         self.assertEqual([parse_fatigue(text) for text in ('42', '⚡1', '12', '40', '', None)], [2, 1, 2, 0, None, None])

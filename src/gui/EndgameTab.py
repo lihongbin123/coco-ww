@@ -97,13 +97,12 @@ BUFF_COLUMN = 4  # 矩阵: 每队选哪张增幅回路; 海墟: 每队带哪个�
 # 打法(每个本各选各的, 见 settings.mode_style): 下拉的悬停说明、自动打那张卡上的一行说明跟着换
 STYLE_TIP = ('按配队表: 照下面的配队打, 手选的队、轴、信物照用\n'
              '全自动分析(测试): 不看手选, 打的时候读怪的属性、抗性和这期的 BUFF 现挑队; '
-             '矩阵还会打差了重打或换队, 深塔先读每层的深境干扰\n'
+             '矩阵还会打差了重打或换队; 深塔先看每层的怪和各人剩的疲劳, 主C不逆抗性、命座高的先上\n'
              '矩阵两种打法都读怪、每局的分记下来给出分模型学')
 RUN_CAPTIONS = {
     MODE_TOWER: {
         STYLE_PLAN: '按上面深塔的配队一层层自动打, 大世界或深塔里都能开始。漂泊者的形态编队时切不了, 先切成轴要的',
-        STYLE_AUTO: '先读每层的深境干扰再给每层挑队, 一层层自动打, 大世界或深塔里都能开始。漂泊者的形态编队时切不了, '
-                    '先切成轴要的',
+        STYLE_AUTO: '先看每层的怪和各人剩的疲劳, 挑主C不逆抗性、命座高的队一层层自动打, 大世界或深塔里都能开始',
     },
     MODE_MATRIX: {
         STYLE_PLAN: '按上面矩阵的配队打分和剩余疲劳一队队挑人打, 打完点下一队伍接着打; 从大世界或下一队的编队页开始',
@@ -1140,7 +1139,7 @@ class EndgameTab(CustomTab):
         self.tower_timer.timeout.connect(self._refresh_matrix_state)
         self.tower_timer.timeout.connect(self._refresh_wastes_state)
         self.wastes_cache = None  # (本期金色信物, 每格怪的抗性): 自动海墟打本时存的, 用到时读, 打完/再打开这页重读
-        self.tower_cache = None  # 深塔每层的深境干扰: 自动深塔开打前读到存的, 同上
+        self.tower_cache = None  # 深塔每层的怪和深境干扰: 自动深塔开打前读到存的, 同上
         self._tower_active = False
         self._wastes_active = False
         self.axis_picker = AxisPicker(self)
@@ -1527,7 +1526,7 @@ class EndgameTab(CustomTab):
         return for_style(plan, is_auto(self.options, mode))
 
     def _tower_effects(self):
-        """深塔每层的深境干扰: 自动深塔开打前读到存下的, 第一次用时读(打完、再打开这页清掉重读)。"""
+        """深塔每层的怪和深境干扰: 自动深塔开打前读到存下的, 第一次用时读(打完、再打开这页清掉重读)。"""
         if self.tower_cache is None:
             self.tower_cache = load_effects()
         return self.tower_cache
@@ -1706,7 +1705,7 @@ class EndgameTab(CustomTab):
             widget.setVisible(is_auto(self.options, MODE_MATRIX))
 
     def _on_style_changed(self, label):
-        """打法改的是当前这个本的; 配队表跟着重排(全自动分析不看手选, 深塔按深境干扰排)。label 是下拉里显示的名字。"""
+        """打法改的是当前这个本的; 配队表跟着重排(全自动分析不看手选, 深塔按怪的抗性排)。label 是下拉里显示的名字。"""
         mode = self._current_mode()
         style = style_from_label(label)
         if style is None or mode_style(self.options, mode) == style:
@@ -1743,7 +1742,7 @@ class EndgameTab(CustomTab):
             self.wastes_cache = None
             if self._current_mode() == MODE_WASTES:
                 self._replan()
-        if self.tower_cache is not None:  # 藏着的时候可能打过深塔: 读到的深境干扰重读
+        if self.tower_cache is not None:  # 藏着的时候可能打过深塔: 读到的怪和干扰重读
             self.tower_cache = None
             if self._current_mode() == MODE_TOWER:
                 self._replan()
@@ -1826,7 +1825,7 @@ class EndgameTab(CustomTab):
                 cell = QTableWidgetItem(values.get(column, ''))
                 effect = self._tower_effects().get(slot_id(item.key)) if column == 0 and plan.mode == MODE_TOWER else None
                 if effect is not None:
-                    cell.setToolTip(f'深境干扰: {effect.describe()}')
+                    cell.setToolTip(effect.summary())
                 if column == HINT_COLUMN and notes:
                     cell.setToolTip('\n'.join(notes))
                     if isinstance(item, TeamPick) and item.issues:
@@ -1871,7 +1870,9 @@ class EndgameTab(CustomTab):
         return f'{label}: ' + '、'.join(parts)
 
     def _slot_text(self, item):
-        """位置那格: 选了「原代码」的标「(原代码)」, 挑了人或指定了轴的标「(手选)」。"""
+        """位置那格: 选了「原代码」的标「(原代码)」, 挑了人或指定了轴的标「(手选)」。全自动分析不看手选, 都不标。"""
+        if is_auto(self.options, self._current_mode()):
+            return item.slot
         slot = slot_id(item.key)
         if self._manual_picks().get(slot) == NATIVE_PICK:
             return f'{item.slot} (原代码)'
@@ -2401,7 +2402,7 @@ class EndgameTab(CustomTab):
             return
         from ok.ui.qt.tasks.tasks_page import task_active
         active = task_active(task)
-        if self._tower_active and not active:  # 刚打完: 开打前读到的深境干扰重读, 配队跟着重排
+        if self._tower_active and not active:  # 刚打完: 开打前读到的怪和干扰重读, 配队跟着重排
             self.tower_cache = None
             if self._current_mode() == MODE_TOWER:
                 self._replan()

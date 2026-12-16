@@ -1500,6 +1500,7 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
         # 持宏队伍从启动轴第一格开始: 按了 F 就等够「F 之后等待(秒)」再开打(跟手动一样), 没按 F 不用等
         note_program_f_press(self, pressed=arena == ARENA_MARKER)
         self.force_abyss_combat()
+        self.lock_first_target()
         return None
 
     def wait_before_start(self):

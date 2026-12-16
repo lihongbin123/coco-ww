@@ -26,7 +26,7 @@ from src.endgame.planner import (  # noqa: E402
 )
 from src.endgame import wastes_tokens  # noqa: E402
 from src.endgame.characters import ROVER, ROVER_FORMS, all_characters  # noqa: E402
-from src.endgame.tower_run import FloorEffect  # noqa: E402
+from src.endgame.tower_run import Enemy, FloorEffect  # noqa: E402
 from src.endgame.roster import Roster  # noqa: E402
 
 NO_GENERIC = PlanOptions(allow_generic=False)
@@ -259,50 +259,43 @@ class TowerTest(unittest.TestCase):
 
 
 class TowerEffectTest(unittest.TestCase):
-    """每层的深境干扰(12-14 这期深境之塔: 1~2 层导电、湮灭抗性降低, 冷凝、气动抗性提升, 同奏; 3~4 层异常效应、谐度破坏)。"""
-    UPPER = FloorEffect(favored=(Elements.ELECTRIC, Elements.HAVOC), disfavored=(Elements.ICE, Elements.WIND),
-                        systems=('同奏',))
-    LOWER = FloorEffect(systems=('异常效应', '谐度破坏'))
+    """全自动分析(tower_auto): 每层的怪和干扰交给 tower_model 排(规矩在 test_endgame_tower_model 里测); 按配队表不看。"""
+    ICE = FloorEffect(enemies=(Enemy('雪鬃狼', Elements.ICE, 100), Enemy('霜鬃狼', Elements.ICE, 100)))
+    FIRE = FloorEffect(enemies=(Enemy('怪', Elements.FIRE, 100),))
 
     def setUp(self):
-        self.entries = [axis(HSIN), axis(AEMEATH)]
+        self.entries = [axis(HIYUKI), axis(AEMEATH)]
         self.roster = roster_of(*HSIN, *AEMEATH, *HIYUKI)
         self.floors = [floor for floor in tower_floors() if floor.tower == planner.TOWER_MIDDLE]
 
     def options(self, first, second, **extra):
         effects = {slot_id((MODE_TOWER, planner.TOWER_MIDDLE, floor)): first if floor <= 2 else second
                    for floor in (1, 2, 3, 4)}
-        return replace(NO_GENERIC, tower_effects=effects, **extra)
+        return replace(NO_GENERIC, **{'tower_auto': True, 'tower_effects': effects, **extra})
 
     def teams(self, plan):
         return {pick.key[2]: pick.entry.members for pick in plan.picks}
 
     def test_teams_go_where_they_fit(self):
-        plan = plan_tower(self.entries, self.roster, self.options(self.UPPER, self.LOWER), floors=self.floors)
-        self.assertEqual(self.teams(plan), {1: HSIN, 2: HSIN, 3: AEMEATH, 4: AEMEATH})
-        plan = plan_tower(self.entries, self.roster, self.options(self.LOWER, self.UPPER), floors=self.floors)
-        self.assertEqual(self.teams(plan), {1: AEMEATH, 2: AEMEATH, 3: HSIN, 4: HSIN})
+        plan = plan_tower(self.entries, self.roster, self.options(self.ICE, self.FIRE), floors=self.floors)
+        self.assertEqual(self.teams(plan), {1: AEMEATH, 2: AEMEATH, 3: HIYUKI, 4: HIYUKI})
+        plan = plan_tower(self.entries, self.roster, self.options(self.FIRE, self.ICE), floors=self.floors)
+        self.assertEqual(self.teams(plan), {1: HIYUKI, 2: HIYUKI, 3: AEMEATH, 4: AEMEATH})
 
-    def test_affinity(self):
-        hsin, aemeath = (evaluate(axis(team), self.roster, MODE_TOWER) for team in (HSIN, AEMEATH))
-        options = self.options(self.UPPER, self.LOWER)
-        upper, lower = (MODE_TOWER, planner.TOWER_MIDDLE, 1), (MODE_TOWER, planner.TOWER_MIDDLE, 3)
-        self.assertEqual(planner.tower_affinity(hsin, upper, options),
-                         planner.TOWER_FAVOR_BONUS + planner.TOWER_SYSTEM_BONUS)  # 导电 + 同奏
-        self.assertEqual(planner.tower_affinity(aemeath, upper, options), 0)
-        self.assertEqual(planner.tower_affinity(aemeath, lower, options), planner.TOWER_SYSTEM_BONUS)
-        self.assertEqual(planner.tower_affinity(hsin, lower, NO_GENERIC), 0)  # 没读到干扰
-        hiyuki = evaluate(axis(HIYUKI), self.roster, MODE_TOWER)
-        self.assertEqual(planner.tower_affinity(hiyuki, upper, options), -planner.TOWER_RESIST_PENALTY)
+    def test_by_the_table_ignores_them(self):
+        plain = self.teams(plan_tower(self.entries, self.roster, NO_GENERIC, floors=self.floors))
+        for first, second in ((self.ICE, self.FIRE), (self.FIRE, self.ICE)):
+            options = self.options(first, second, tower_auto=False)
+            self.assertEqual(self.teams(plan_tower(self.entries, self.roster, options, floors=self.floors)), plain)
 
     def test_manual_pick_against_resist_is_flagged(self):
         slot = slot_id((MODE_TOWER, planner.TOWER_MIDDLE, 1))
-        options = self.options(self.UPPER, self.LOWER, teams={slot: planner.team_value(HIYUKI)})
-        plan = plan_tower(self.entries + [axis(HIYUKI)], self.roster, options, floors=self.floors)
+        options = self.options(self.ICE, self.FIRE, teams={slot: planner.team_value(HIYUKI)})
+        plan = plan_tower(self.entries + [axis(HSIN)], self.roster, options, floors=self.floors)
         row = next(pick for pick in plan.picks if pick.key[2] == 1)
         self.assertEqual(row.entry.members, HIYUKI)  # 手选的照用
-        self.assertIn('这层冷凝抗性提升', row.all_hints)
-        self.assertFalse(any('抗性' in hint for pick in plan.picks if pick.key[2] != 1 for hint in pick.all_hints))
+        self.assertIn('这层的怪抗冷凝', row.all_hints)
+        self.assertFalse(any('抗' in hint for pick in plan.picks if pick.key[2] != 1 for hint in pick.all_hints))
 
 
 class TowerCopyTest(unittest.TestCase):
