@@ -300,9 +300,10 @@ def evaluate(entry, roster, mode, options=None):
         warnings.append('说明里没认出号位, 按辅助→副C→主C排的, 开打前对一下说明')
     if entry.runs_custom_code and ROVER in entry.members and form is None:
         warnings.append('说明里没认出漂泊者用哪个形态, 开打前对一下说明')
+    modes = entry.play_modes
     for name in entry.members:
-        if entry.runs_custom_code and name in DUAL_MODES and name not in entry.char_modes:
-            hints.append(f'说明里没写{member_zh(name)}用哪个模态, 自动编队不切(按游戏里现在的)')
+        if name in DUAL_MODES and name not in modes:
+            hints.append(f'{member_zh(name)}用哪个模态定不下来, 自动编队不切(按游戏里现在的)')
     if entry.note:
         hints.append(entry.note)
     candidate.score = score
@@ -778,7 +779,7 @@ def tower_affinity(candidate, floor_key, options):
     if effect.systems:
         from src.endgame.matrix_model import team_systems  # matrix_model 引用了这里, 用到时再引
         order = candidate.order or candidate.members
-        mine = {system for system, weight in team_systems(order, candidate.entry.rover_form, candidate.entry.char_modes)
+        mine = {system for system, weight in team_systems(order, candidate.entry.rover_form, candidate.entry.play_modes)
                 if weight >= 1.0}
         if mine & set(effect.systems):
             value += TOWER_SYSTEM_BONUS

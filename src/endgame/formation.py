@@ -159,11 +159,18 @@ SCROLLBAR_THUMB_MIN = 30  # 滑块至少这么长
 SCROLLBAR_END_SLACK = 4  # 滑块离轨道头尾这么近就算到顶/到底(1080p 下一行像素合 2560 下 1.3 行, 量出来差一两个)
 SCROLLBAR_PAGE = 0.6  # 一次往下翻 0.6 个滑块长(= 0.6 屏): 每张卡总有一页整张露出来
 
-# 「共鸣模态临时切换」面板(编队页「角色详情」左边的 ✦ 按钮打开, 12-08 实机): 三张卡依次是一二三号位,
-# 只有一种模态的写「无法切换」(漂泊者也是: 形态只能在共鸣者界面切); 有两种的卡底下写「共鸣模态·同奏」,
-# 再下面一条左右两个模态图标, 选中的那边底色发金、图标带金圈。点另一个图标就切过去
-# (弹「已切换为共鸣模态·电磁, 仅在本玩法内临时生效」), 不开打就不算数。esc 关面板
-MODE_BUTTON = (1260, 1312)
+# 「共鸣模态临时切换」面板(编队页的 ✦ 按钮打开; 深塔 12-08、海墟 12-09、矩阵 12-16 实机是同一个面板): 三张卡依次是
+# 一二三号位, 只有一种模态的写「无法切换」(漂泊者也是: 形态只能在共鸣者界面切); 有两种的卡底下写「共鸣模态·同奏」,
+# 再下面一条左右两个模态图标, 选中的那边底色发金、图标带金圈。点一下就换成另一个, 点哪边都是翻转(点已经选中的那边
+# 也会切走), 所以先看现在是哪个、不对才点; 弹「已切换为共鸣模态·电磁, 仅在本玩法内临时生效」。esc 关面板。
+# 矩阵的角色编队页右边详情里也有这个开关(切的是同一个东西), 但那儿不写现在是哪个, 高低还跟着标签行数变, 不用它。
+# 切了以后一直留着(点确定、退出去再进来都在); 矩阵的模板角色和自己的角色各留各的
+MODE_BUTTON = (1260, 1312)  # 深塔编队页「角色详情」左边
+# 矩阵编队页「前往」左边(队里有双模态的人才有): 半径 36 的白圈。「前往」就在它右边 74 像素, 点之前先看白圈在不在
+MATRIX_MODE_BUTTON = (1767, 1298)
+MODE_DISC_HALF = 30
+MODE_DISC_HSV = ((0, 0, 200), (180, 45, 255))
+MODE_DISC_MIN = 0.4  # 有按钮时 0.69(中间是黑色的 ✦), 没有时 0
 MODE_TITLE_BOX = (140, 130, 700, 200)  # 面板标题「共鸣模态临时切换」
 MODE_CARD_LEFTS = (510, 1038, 1566)
 MODE_LABEL_BOX = (10, 975, 460, 1045)  # 写模态名那行: x 相对卡左边, y 是画面上的
@@ -1067,6 +1074,14 @@ def mode_selected_side(frame, slot):
     if max(ratios) < MODE_SIDE_MIN or abs(ratios[0] - ratios[1]) < MODE_SIDE_MIN:
         return None
     return 0 if ratios[0] > ratios[1] else 1
+
+
+def matrix_mode_button_shown(frame):
+    """矩阵编队页「前往」左边的 ✦ 按钮在不在(队里有双模态的人才有)。"""
+    x, y = MATRIX_MODE_BUTTON
+    region, _origin = _region(frame, x - MODE_DISC_HALF, y - MODE_DISC_HALF, x + MODE_DISC_HALF, y + MODE_DISC_HALF,
+                              scale=1)
+    return region.size > 0 and _hsv_ratio(region, (MODE_DISC_HSV,)) >= MODE_DISC_MIN
 
 
 def parse_mode_label(text, choices):

@@ -414,13 +414,16 @@ class RoverFormTest(unittest.TestCase):
         candidate = evaluate(axis(self.ELECTRIC_TEAM), roster_of('Hsin', 'Suisui'), MODE_TOWER)
         self.assertTrue(any('形态' in warning for warning in candidate.warnings))
 
-    def test_unwritten_mode_is_a_hint_for_custom_code(self):
-        roster = roster_of('Hsin', 'Lily', 'Suoming')
-        candidate = evaluate(axis(HSIN), roster, MODE_TOWER)
-        self.assertTrue(any('模态' in hint for hint in candidate.hints))
-        written = evaluate(axis(HSIN, char_modes={'Hsin': '同奏'}), roster, MODE_TOWER)
+    def test_only_an_undecided_mode_is_a_hint(self):
+        """说明没写模态的按队友定(锁暝在 → 心用同奏); 队友也定不下来才提示。"""
+        roster = roster_of('Hsin', 'Lily', 'Suoming', 'Yinlin', 'Verina')
+        for entry in (axis(HSIN), axis(HSIN, char_modes={'Hsin': '电磁'}), native(HSIN)):
+            self.assertFalse(any('模态' in hint for hint in evaluate(entry, roster, MODE_TOWER).hints))
+        undecided = ('Hsin', 'Verina', 'Yinlin')
+        for entry in (axis(undecided), native(undecided)):
+            self.assertIn('心用哪个模态定不下来, 自动编队不切(按游戏里现在的)', evaluate(entry, roster, MODE_TOWER).hints)
+        written = evaluate(axis(undecided, char_modes={'Hsin': '同奏'}), roster, MODE_TOWER)
         self.assertFalse(any('模态' in hint for hint in written.hints))
-        self.assertFalse(any('模态' in hint for hint in evaluate(native(HSIN), roster, MODE_TOWER).hints))
 
     def test_team_element_follows_form(self):
         team = ('Sanhua', 'Verina', 'Rover')  # 漂泊者当主C: 队伍属性跟着形态走

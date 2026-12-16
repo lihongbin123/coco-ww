@@ -28,7 +28,9 @@ import win32gui
 
 from ok import Logger, PostMessageInteraction
 from src.endgame.axis_catalog import MODE_TOWER, build_catalog
-from src.endgame.characters import DUAL_MODES, ELEMENT_ZH, ROVER, ROVER_FORM_ZH, char_info, member_zh
+from src.endgame.characters import (
+    DUAL_MODES, ELEMENT_ZH, ROVER, ROVER_FORM_ZH, char_info, member_zh, mode_by_team,
+)
 from src.endgame.formation import (
     LEARNED_FOLDER, LIST_SCROLL_POINT, MODE_BUTTON, MODE_TITLE_BOX, PREVIEW_CENTERS, REF_WIDTH, SCROLLBAR_END_SLACK,
     TOWER_LIST, HeadLibrary, badge_box, card_click_point, card_crop, card_element, card_insufficient, find_card,
@@ -94,6 +96,7 @@ RETRY_TEXT = re.compile(r'重新挑战|重新挑戰|再次挑战|再次挑戰')
 EXIT_TEXT = re.compile(r'^\s*(返回深塔|返回|退出挑战|退出挑戰|退出|离开|離開|放弃挑战|放棄挑戰)\s*$')
 OVERWRITE_TEXT = re.compile(r'覆盖|覆蓋')
 MODE_TITLE_TEXT = re.compile(r'共鸣模态|共鳴模態')
+MODE_TRIES = 4  # 切一个人的模态最多看几次(点三次)
 BADGE_TEXT = re.compile(r'^\s*([123])\s*$')
 WORSE_TEXT = re.compile(r'低于|低於|不如|少于|少於|较低|較低')
 CONFIRM_TEXT = re.compile(r'^\s*(确认|確認|确定|確定)\s*$')
@@ -742,36 +745,71 @@ class TowerTask(WWOneTimeTask, BaseCombatTask):
         return True, ''
 
     def set_modes(self, job):
-        """双模态角色切到轴要的模态: 编队页 ✦ 按钮打开「共鸣模态临时切换」, 点另一个模态图标。说明没写模态的不切。"""
-        modes = job.pick.entry.char_modes or {}
-        wanted = [(slot, name, modes[name]) for slot, name in enumerate(job.order) if name in modes]
-        if not wanted:
+        """双模态角色切到这支队用的模态: 编队页 ✦ 按钮打开「共鸣模态临时切换」(见 switch_modes)。"""
+        entry = job.pick.entry
+        if not entry.play_modes:
             return True, ''
         self.click_ref(*MODE_BUTTON, after_sleep=1.2)
-        if not self.wait_ocr(*self.ref_box(MODE_TITLE_BOX), match=MODE_TITLE_TEXT, time_out=4, name='tower_mode_title'):
-            return False, '没打开共鸣模态切换面板'
+        opened = self.wait_ocr(*self.ref_box(MODE_TITLE_BOX), match=MODE_TITLE_TEXT, time_out=4,
+                               name='tower_mode_title')
         try:
-            for slot, name, mode in wanted:
-                for attempt in range(3):
-                    current = self.read_mode(slot, DUAL_MODES.get(name, (mode,)))
-                    if current == mode:
-                        self.log_info(f'{member_zh(name)}用{mode}模态')
-                        break
-                    side = mode_selected_side(self.next_frame(), slot)
-                    target = 1 - side if side is not None else attempt % 2
-                    logger.info(f'tower mode: {name} slot {slot} is {current} side {side}, click side {target}')
-                    self.click_ref(*mode_icon_point(slot, target), after_sleep=1.0)
-                else:
-                    return False, f'{member_zh(name)}没切到{mode}模态'
+            if not opened:
+                return self.modes_not_set(entry, job.order, '没打开共鸣模态切换面板')
+            return self.switch_modes(entry, job.order)
         finally:
-            self.send_key('esc', after_sleep=1.2)
-            if self.read_page().kind != PAGE_FORMATION:
+            if opened:
                 self.send_key('esc', after_sleep=1.2)
+            if self.read_page().kind != PAGE_FORMATION:  # 没关掉, 或者其实开着、标题没认出来
+                self.send_key('esc', after_sleep=1.2)
+
+    def switch_modes(self, entry, order, label=''):
+        """「共鸣模态临时切换」面板开着(三个本是同一个面板): 这队双模态的人一个个切到该用的模态。用哪个见
+        AxisEntry.play_modes: 轴写明的照写的, 没写的按队友定, 定不下来的不切。返回 (成没成, 原因)。"""
+        modes = entry.play_modes
+        for slot, name in enumerate(order):
+            if name not in modes:
+                continue
+            if self.switch_mode(slot, name, modes[name]):
+                why = '轴里写的' if name in entry.char_modes else mode_by_team(name, order, entry.rover_form)[1]
+                self.log_info(f'{label}{member_zh(name)}用{modes[name]}模态({why})')
+                continue
+            ok, reason = self.modes_not_set(entry, (name,), f'{member_zh(name)}没切到{modes[name]}模态')
+            if not ok:
+                return ok, reason
         return True, ''
 
-    def read_mode(self, slot, choices):
-        text = _join(self.ocr(*self.ref_box(mode_label_box(slot)), name='tower_mode_label'))
-        return parse_mode_label(text, choices)
+    def modes_not_set(self, entry, names, reason):
+        """names 的模态没切成: 轴写明要哪个的不能打(手法是照那个模态写的); 按队友定的提一句, 照游戏里现在的打。"""
+        if any(name in entry.char_modes for name in names):
+            return False, reason
+        self.log_info(f'{reason}, 照游戏里现在的模态打')
+        return True, ''
+
+    def switch_mode(self, slot, name, mode):
+        """面板上第 slot 张卡切到 mode, 返回切到了没有。点哪边都是翻转: 先看现在是哪个, 看不出来不点、再看一次。"""
+        for attempt in range(MODE_TRIES):
+            current = self.read_mode(slot, name)
+            logger.info(f'mode panel: {name} slot {slot} is {current}, want {mode}')
+            if current == mode:
+                return True
+            if attempt == MODE_TRIES - 1:
+                break
+            if current is None:
+                self.sleep(0.5)
+            else:
+                self.click_ref(*mode_icon_point(slot, DUAL_MODES[name].index(mode)), after_sleep=1.0)
+        return False
+
+    def read_mode(self, slot, name):
+        """面板上第 slot 张卡(name)现在是哪个模态: 卡上写的「共鸣模态·X」; 字没读出来按左右哪边发金。认不出 None。"""
+        choices = DUAL_MODES[name]
+        frame = self.next_frame()
+        mode = parse_mode_label(_join(self.ocr(*self.ref_box(mode_label_box(slot)), frame=frame,
+                                               name='mode_label')), choices)
+        if mode is None:
+            side = mode_selected_side(frame, slot)
+            mode = choices[side] if side is not None else None
+        return mode
 
     def ref_box(self, box):
         """2560x1440 下量的框 -> 相对坐标(ocr 用)。"""

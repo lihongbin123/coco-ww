@@ -31,6 +31,7 @@ from src.endgame.formation import (  # noqa: E402
 from src.endgame.formation import (  # noqa: E402
     LIST_TAB_CENTERS, MATRIX_LEVEL_BOX, TAB_OWN, TAB_PRESET, TAB_TEMPLATE, level_box, list_tab, parse_level,
 )
+from src.endgame.formation import MATRIX_MODE_BUTTON, matrix_mode_button_shown  # noqa: E402
 from src.endgame.formation import CARD_FOLDER, FACE_MIN_SCORE, _rank, _Template, match_scale  # noqa: E402
 
 GOLD_BGR =tuple(int(value) for value in cv2.cvtColor(np.uint8([[[25, 110, 240]]]), cv2.COLOR_HSV2BGR)[0, 0])
@@ -184,6 +185,25 @@ class ModePanelTest(unittest.TestCase):
         self.assertEqual(parse_mode_label('共鸣模态 电磁', choices), '电磁')
         self.assertIsNone(parse_mode_label('无法切换', choices))
         self.assertIsNone(parse_mode_label('', choices))
+
+    def test_matrix_button(self):
+        """矩阵编队页的 ✦ 挨着「前往」: 白圈在才算有, 只有「前往」那条白的不算(1080p 一样)。"""
+        for width in (2560, 1920):
+            k = width / 2560
+
+            def point(x, y):
+                return round(x * k), round(y * k)
+
+            with self.subTest(width=width):
+                frame = blank(width)
+                cv2.rectangle(frame, point(1846, 1262), point(2430, 1336), (255, 250, 245), -1)  # 「前往」
+                self.assertFalse(matrix_mode_button_shown(frame))
+                x, y = MATRIX_MODE_BUTTON
+                cv2.circle(frame, point(x, y), round(36 * k), (255, 255, 255), -1)
+                star = np.array([point(x, y - 26), point(x + 8, y - 8), point(x + 26, y), point(x + 8, y + 8),
+                                 point(x, y + 26), point(x - 8, y + 8), point(x - 26, y), point(x - 8, y - 8)])
+                cv2.fillPoly(frame, [star], (50, 50, 50))
+                self.assertTrue(matrix_mode_button_shown(frame))
 
 
 class VariantLibraryTest(unittest.TestCase):

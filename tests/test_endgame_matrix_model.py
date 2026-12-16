@@ -5,6 +5,7 @@
 在 coco-ww 根目录跑:  python\\python.exe -X utf8 -m unittest tests.test_endgame_matrix_model
 """
 import os
+import random
 import sys
 import tempfile
 import time
@@ -15,16 +16,23 @@ from unittest import mock
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.char.BaseChar import Elements  # noqa: E402
+from src.char.BaseChar import CharType, Elements  # noqa: E402
 from src.endgame import matrix_model as mm  # noqa: E402
 from src.endgame.axis_catalog import KIND_FILL, KIND_NORMAL, KIND_WHEELCHAIR, SOURCE_WORKSHOP, AxisEntry  # noqa: E402
+from src.endgame.characters import CHEAP_CHAINS, ROVER, all_characters  # noqa: E402
+from src.endgame.damage_profile import TEAM_CHAINS  # noqa: E402
+from src.endgame.matrix_cards import parse_card  # noqa: E402
 from src.endgame.matrix_model import (  # noqa: E402
     SYS_ANOMALY, SYS_BREAK, SYS_ECHO, SYS_GENERAL, SYS_TUNE, Enemy, FightRecord, MatrixState, MatrixStore, Progress,
     Season, TeamProfile, advance, card_for, fight, find_enemy, infer_strength, misread, order_candidates, parse_enemy,
     parse_strip, plan_order, team_systems, walk,
 )
-from src.endgame.matrix_run import MatrixResult, choose_team, parse_result, portrait_x  # noqa: E402
-from src.endgame.planner import MATRIX_SINGULARITY, MATRIX_STABLE, Candidate, Pools  # noqa: E402
+from src.endgame.matrix_run import (  # noqa: E402
+    LineupCheck, MatrixResult, choose_team, compare_lineups, parse_result, planned_now, portrait_x,
+)
+from src.endgame.planner import (  # noqa: E402
+    MATRIX_SINGULARITY, MATRIX_STABLE, Candidate, PlanOptions, Pools, matrix_order, member_profile,
+)
 from src.endgame.roster import Roster  # noqa: E402
 
 ENEMIES = (
@@ -146,6 +154,17 @@ class SystemTest(unittest.TestCase):
         self.assertEqual(team_systems(('Aemeath', 'Linnai', 'Mornye'), modes={'Aemeath': '聚爆'})[0],
                          (SYS_ANOMALY, 1.0))
         self.assertEqual(team_systems(('Aemeath', 'Linnai', 'Mornye'), modes={'Aemeath': '震谐'}), ((SYS_BREAK, 1.0),))
+
+    def test_dual_mode_members_count_one_system(self):
+        """双模态角色只算这支队用的那个模态的体系, 轴没写的按队友定: 同一个人换了队, 对得上的怪也跟着换。"""
+        self.assertEqual(team_systems(('Aemeath', 'Linnai', 'Mornye')), ((SYS_BREAK, 1.0),))
+        self.assertEqual(team_systems(('Aemeath', 'Chisa', 'Denia')), ((SYS_ANOMALY, 1.0),))
+        self.assertEqual(team_systems(('Hsin', 'Rover', 'Suisui'), Elements.ELECTRIC), ((SYS_ANOMALY, 1.0),))
+        self.assertEqual(team_systems(('Hsin', 'Lily', 'Suoming')), ((SYS_TUNE, 1.0),))
+        self.assertEqual(dict(team_systems(('Galbrena', 'Lily', 'Lucilla'))), {SYS_ECHO: 1.0})
+        self.assertEqual(dict(team_systems(('Denia', 'Mornye', 'Qingxiao'))), {SYS_BREAK: 1.0})
+        # 定不下来的两个都算
+        self.assertEqual(dict(team_systems(('Aemeath', 'Augusta', 'Baizhi'))), {SYS_BREAK: 1.0, SYS_ANOMALY: 1.0})
 
     def test_card_for(self):
         titles = ('通用强化', '异常效应强化', '基础伤害强化', '谐度破坏强化')
@@ -297,6 +316,20 @@ class OrderTest(unittest.TestCase):
         again, _total, _rule = plan_order(teams, P(1, 0, 1.0), season)
         self.assertEqual([team.key for team in again], [team.key for team in order])
 
+    def test_search_plays_like_fight(self):
+        """搜先后用的快模拟(_Board)和 fight 打出来一样: 总分、停在哪、剩多少血。"""
+        rng = random.Random(3)
+        systems = (((SYS_GENERAL, 1.0),), ((SYS_ECHO, 1.0),), ((SYS_TUNE, 1.0), (SYS_ANOMALY, 0.5)))
+        for _ in range(60):
+            teams = [profile(str(index), rng.uniform(200, 60000), rng.choice(list(Elements)), rng.choice(systems))
+                     for index in range(4)]
+            start = P(rng.randint(1, 4), rng.randint(0, 4), rng.choice((1.0, 0.64, 0.02, 0.0)))
+            resist = rng.random() < 0.5
+            state = mm._Board(teams, start, self.season, resist).run(range(4))[-1]
+            results = [result for _team, result in mm.forecast(teams, start, self.season, resist)]
+            self.assertEqual(state[:3], (results[-1].end.round, results[-1].end.index, results[-1].end.hp))
+            self.assertAlmostEqual(state[3], sum(result.points for result in results))
+
 
 class LearnTest(unittest.TestCase):
     def test_store_round_trip(self):
@@ -370,6 +403,112 @@ class LearnTest(unittest.TestCase):
         four_star = mm.prior_strength(('Chixia', 'Mortefi', 'Baizhi'), roster, kind=KIND_FILL,
                                       templates=('Chixia',))
         self.assertLess(four_star, old_c0 / 4)
+
+
+def owned(**chains):
+    return Roster(owned={name: {'chain': chain} for name, chain in chains.items()})
+
+
+class TeammateChainTest(unittest.TestCase):
+    """队友的命座也算进实力(用户 12-16 要的): 只算限定五星, 给全队的增伤多半在 2 链。"""
+
+    def gain(self, members, modes=None, **chains):
+        """这几个人这么多链, 比都 0 链强多少倍。"""
+        return mm.prior_strength(members, owned(**chains), modes=modes) \
+            / mm.prior_strength(members, owned(), modes=modes)
+
+    def test_only_limited_five_stars_count(self):
+        team = ('Augusta', 'Iuno', 'ShoreKeeper')
+        self.assertGreater(self.gain(team, ShoreKeeper=2), 1.15)
+        self.assertGreater(self.gain(team, Iuno=2), 1.25)
+        # 四星、常驻五星、漂泊者几链都不算
+        self.assertEqual(self.gain(('Augusta', 'Mortefi', 'Verina'), Mortefi=6, Verina=6), 1.0)
+        self.assertEqual(self.gain(('Zani', 'Phoebe', ROVER)), 1.0)
+
+    def test_second_chain_is_the_big_step(self):
+        team = ('Augusta', 'Iuno', 'ShoreKeeper')
+        steps = [self.gain(team, ShoreKeeper=chain) for chain in range(7)]
+        self.assertEqual(steps, sorted(steps))
+        self.assertGreater(steps[2] - steps[1], 5 * (steps[1] - steps[0]))
+        # 队友的命座没有主C的值钱
+        for chain in range(1, 7):
+            self.assertGreater(self.gain(team, Augusta=chain), self.gain(team, ShoreKeeper=chain))
+        # 两个队友的一起算; 主C命座高时队友自己多打的显不出来, 给全队的照样乘
+        self.assertGreater(self.gain(team, Iuno=2, ShoreKeeper=2), self.gain(team, Iuno=2) * 1.15)
+
+    def test_mode_decides_the_buff(self):
+        """达妮娅 2 链: 聚爆给全队热熔加成, 集谐给谐度破坏增幅, 没那么多。"""
+        burst = self.gain(('Aemeath', 'Denia', 'Chisa'), {'Denia': '聚爆'}, Denia=2)
+        converge = self.gain(('Aemeath', 'Denia', 'Chisa'), {'Denia': '集谐'}, Denia=2)
+        self.assertGreater(burst, converge)
+        self.assertEqual(self.gain(('Aemeath', 'Denia', 'Chisa'), Denia=2), burst)  # 没给模态按队友定
+
+    def test_table_names(self):
+        """表里写的都是限定五星的副C、辅助; 限定五星的都写了(新角色没写的按 TEAM_CHAIN_DEFAULT, 记得补)。"""
+        names = {key[0] if isinstance(key, tuple) else key for key in TEAM_CHAINS}
+        limited = {name for name in all_characters()
+                   if name not in CHEAP_CHAINS and member_profile(name)[0] in (CharType.SUB_DPS, CharType.HEALER)}
+        self.assertEqual(names - {name for name in all_characters()}, set())
+        self.assertEqual(limited - names, set())
+
+    def test_records_keep_chains(self):
+        record = FightRecord('期', ('Augusta', 'Iuno', 'ShoreKeeper'), P(), 8000, chain=2,
+                             chains={'Augusta': 2, 'ShoreKeeper': 2})
+        again = FightRecord.from_dict(record.to_dict())
+        self.assertEqual(again.chains, {'Augusta': 2, 'ShoreKeeper': 2})
+        self.assertEqual(FightRecord.from_dict(FightRecord('期', ('Zani',), P(), 1, chains={}).to_dict()).chains, {})
+        # 12-16 以前的没写队友: 读进来是不知道, 用现在的角色库补上(主C的照当时记的)
+        old = FightRecord.from_dict({key: value for key, value in record.to_dict().items() if key != 'chains'})
+        self.assertIsNone(old.chains)
+        store = MatrixStore([Season(enemies=ENEMIES)], [old], path='nul')
+        store.fill_chains(None)
+        self.assertIsNone(old.chains)
+        store.fill_chains(owned(Augusta=3, ShoreKeeper=2, Iuno=0))
+        self.assertEqual(old.chains, {'Augusta': 2, 'ShoreKeeper': 2})
+        again.chains = {'Augusta': 2}
+        store.records.append(again)
+        store.fill_chains(owned(Augusta=3, ShoreKeeper=2))
+        self.assertEqual(again.chains, {'Augusta': 2})  # 写了的不动
+
+    def test_records_scale_with_chains(self):
+        """打完以后队友升了命座: 学到的实力跟着涨, 涨的和先验一样多。"""
+        season = Season(enemies=ENEMIES)
+        team = ('Augusta', 'Iuno', 'ShoreKeeper')
+
+        def strength(chains, **now):
+            record = FightRecord(season.key, team, P(1, 0, 1.0), 9000, chain=2, chains=chains, time=time.time())
+            return MatrixStore([season], [record], path='nul').profile(team, owned(**now)).strength
+
+        before = strength({'Augusta': 2}, Augusta=2)
+        after = strength({'Augusta': 2}, Augusta=2, ShoreKeeper=2)
+        self.assertAlmostEqual(after / before, mm.prior_strength(team, owned(Augusta=2, ShoreKeeper=2))
+                               / mm.prior_strength(team, owned(Augusta=2)))
+        self.assertGreater(after, before * 1.1)
+        # 打的时候就是 2 链: 现在没变, 不换算
+        same = strength({'Augusta': 2, 'ShoreKeeper': 2}, Augusta=2, ShoreKeeper=2)
+        self.assertAlmostEqual(same, before, delta=before * 0.1)
+        # 不知道队友当时几链(老记录): 当现在的, 不换算
+        self.assertAlmostEqual(strength(None, Augusta=2, ShoreKeeper=2) / strength(None, Augusta=2), 1.0, delta=0.1)
+
+    def test_even_profile(self):
+        """拿打过的队和没打过的队比(even): 学到的选卡修正不算, 自己的记录取对数平均, 打过的不平白占便宜。"""
+        cards = {'通用强化': '队伍中的角色伤害提升20%。', '基础伤害强化': '队伍中的角色普攻伤害、重击伤害提升40%。'}
+        season = Season(enemies=ENEMIES, cards=cards)
+        played, fresh = ('Aemeath', 'Linnai', 'Mornye'), ('Aemeath', 'Denia', 'Chisa')
+        records = [FightRecord(season.key, played, P(1, 0, 1.0), points, buff=buff, chains={}, time=time.time())
+                   for buff, points in (('通用强化', 2500), ('通用强化', 9000), ('基础伤害强化', 3500),
+                                        ('基础伤害强化', 2500), ('通用强化', 9500))]
+        store = MatrixStore([season], records, path='nul')
+        deck = [parse_card(title, text) for title, text in cards.items()]
+
+        def ratio(members, even):
+            team = store.profile(members, owned(), cards=deck, even=even)
+            plain = MatrixStore([season], path='nul').profile(members, owned(), cards=deck)
+            return team.strength / plain.strength  # 比没有记录时强多少
+
+        self.assertGreater(ratio(played, False), ratio(fresh, False) * 1.15)
+        self.assertLess(abs(ratio(played, True) / ratio(fresh, True) - 1), 0.06)
+        self.assertEqual(ratio(fresh, True), ratio(fresh, False))
 
 
 class BoostTest(unittest.TestCase):
@@ -494,6 +633,55 @@ class CardLearnTest(unittest.TestCase):
         for title, value in fixes.items():
             self.assertAlmostEqual(again[title], value, places=6)
 
+    def test_mode_card_first(self):
+        """双模态的队先带模态对应的那张(用户 12-16 定的: 爱弥斯聚爆 → 异常效应, 震谐 → 谐度破坏), 通用估得高一点也不换;
+        别的队照倍数。"""
+        season = Season(enemies=ENEMIES, cards=dict(S18_CARDS))
+        store = MatrixStore([season], path='nul')
+        cards = season.card_list()
+        denia = ('Aemeath', 'Denia', 'Chisa')
+        ranking = store.card_ranking(denia, cards=cards)
+        self.assertEqual([title for title, _gain in ranking[:2]], ['异常效应强化', '通用强化'])
+        self.assertLess(ranking[0][1], ranking[1][1])
+        self.assertEqual(store.card_choice(denia, cards=cards)[0], '异常效应强化')  # 估分也按要带的那张
+        linnai = ('Aemeath', 'Linnai', 'Mornye')
+        for members, form, modes, title in (
+                (linnai, None, None, '谐度破坏强化'), (linnai, None, {'Aemeath': '聚爆'}, '异常效应强化'),  # 没切成, 还是聚爆
+                (('Hsin', 'Suoming', 'Lily'), None, None, '基础伤害强化'),
+                (('Hsin', 'Douling', 'Suisui'), None, None, '异常效应强化'),
+                (('Qingxiao', 'Denia', 'Mornye'), None, None, '谐度破坏强化'),  # 集谐
+                (('Hiyuki', 'Linnai', 'Suisui'), None, None, '异常效应强化'),  # 看主C的体系, 不看琳奈的震谐
+                (('Cartethyia', 'Ciaccona', 'Rover'), Elements.WIND, None, '通用强化')):  # 没有双模态的人: 照倍数
+            self.assertEqual(store.card_ranking(members, form, modes, cards)[0][0], title, (members, modes))
+        # 这期模态对应的那张对这队没什么用: 不硬带
+        weak = [('通用强化', 1.3), ('谐度破坏强化', 1.0)]
+        self.assertEqual(mm.prefer_mode_card(weak, linnai), weak)
+        self.assertEqual(mm.prefer_mode_card([('通用强化', 1.3), ('声骸技能强化', 1.0)], linnai)[0][0], '通用强化')
+        self.assertEqual(mm.prefer_mode_card([], linnai), [])
+
+    def test_mode_card_gives_way_to_results(self):
+        """模态对应的那张和估得最好的都带过、打出来还是别的好: 照打出来的; 只带过一张还是先带模态的。"""
+        season = Season(enemies=ENEMIES, cards=dict(S18_CARDS))
+        store = MatrixStore([season], path='nul')
+        denia = ('Aemeath', 'Denia', 'Chisa')
+        for buff, points, title in (('异常效应强化', 15000, '异常效应强化'), ('通用强化', 20000, '通用强化')):
+            store.add(FightRecord(season.key, denia, P(2, 3, 1.0), points, buff=buff, time=time.time()))
+            self.assertEqual(store.card_ranking(denia, cards=season.card_list())[0][0], title)
+
+    def test_results_count_for_their_mode(self):
+        """爱琳莫震谐打的记录(没记模态的按队友定)不拿来修正聚爆的估算。"""
+        season = Season(enemies=ENEMIES, cards=dict(S18_CARDS))
+        store = MatrixStore([season], path='nul')
+        linnai, burst = ('Aemeath', 'Linnai', 'Mornye'), {'Aemeath': '聚爆'}
+        plain = store.card_ranking(linnai, None, burst, season.card_list())
+        before = dict(store.card_ranking(linnai, cards=season.card_list()))
+        for buff, points in (('谐度破坏强化', 30000), ('异常效应强化', 12000)):
+            store.add(FightRecord(season.key, linnai, P(2, 3, 1.0), points, buff=buff, time=time.time()))
+        self.assertGreater(dict(store.card_ranking(linnai, cards=season.card_list()))['谐度破坏强化'],
+                           before['谐度破坏强化'])
+        self.assertEqual(store.card_ranking(linnai, None, burst, season.card_list()), plain)
+        self.assertEqual(plain[0][0], '异常效应强化')
+
     def test_save_cards(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'learn.json'
@@ -553,10 +741,160 @@ class ChooseTest(unittest.TestCase):
 
     def test_model_failure_falls_back(self):
         state = MatrixState(self.season, P(1, 0, 1.0), self.store)
+        with mock.patch('src.endgame.matrix_run.compare_lineups', side_effect=ValueError('比坏了')):
+            job, notes = choose_team(MATRIX_SINGULARITY, 1, self.pools(), {}, state=state)
+        self.assertIs(job.candidate, self.strong)
+        self.assertIn('出分模型出错(比坏了), 照命座低的先上挑', notes)
         with mock.patch('src.endgame.matrix_run.order_candidates', side_effect=ValueError('坏了')):
             job, notes = choose_team(MATRIX_SINGULARITY, 1, self.pools(), {}, state=state)
         self.assertIs(job.candidate, self.strong)
         self.assertIn('出分模型出错(坏了), 照命座低的先上挑', notes)
+
+
+def standard(*members, score, chain=0):
+    team = candidate(*members)
+    team.standard, team.score, team.core_chain = True, score, chain
+    return team
+
+
+class CompareLineupsTest(unittest.TestCase):
+    """同一个主C有几支标准队能上(爱弥斯: 爱琳莫、爱达千): 各排一遍, 整轮估分高 SWAP_GAIN 以上的那支上(用户 12-16 定的)。"""
+
+    def setUp(self):
+        self.season = Season(enemies=ENEMIES)
+        self.state = MatrixState(self.season, P(1, 0, 1.0), MatrixStore([self.season], path='nul'))
+        self.tune = standard('Mornye', 'Linnai', 'Aemeath', score=3112)
+        self.burst = standard('Chisa', 'Denia', 'Aemeath', score=3110)
+        self.frost = standard('Suisui', 'Lucilla', 'Hiyuki', score=3105)
+        self.frost_chisa = standard('Chisa', 'Lucilla', 'Hiyuki', score=3100)
+
+    def pools(self, *teams, **chains):
+        roster = Roster(rover_forms={})
+        for name in {name for team in teams for name in team.members}:
+            roster.set_owned(name)
+            roster.set_chain(name, chains.get(name, 0))
+        ranked = sorted(teams, key=lambda team: -team.score)
+        return Pools(ranked=ranked, natives=[], manual={}, roster=roster, options=PlanOptions(allow_generic=False))
+
+    def compare(self, pools, totals=None, remaining=None, fatigue=None, fixed=(), **patches):
+        """totals: {排上的几队(集合): 整轮估分}, 给了就不用模型估; fixed: 前面几队换上的。"""
+        fatigue, self.state.fixed = fatigue or {}, list(fixed)
+        planned, _rest = planned_now(pools, fatigue, remaining=remaining)
+        if totals is not None:
+            patches['estimate_total'] = lambda teams, *_args: totals[frozenset(id(team) for team in teams)]
+        with mock.patch.multiple('src.endgame.matrix_run', **patches) if patches else mock.MagicMock():
+            return compare_lineups(planned, pools, fatigue, (), None, remaining, self.state)
+
+    @staticmethod
+    def totals(*rows):
+        return {frozenset(id(team) for team in teams): total for teams, total in rows}
+
+    def test_teammate_chains_decide(self):
+        """爱弥斯两支评分差 2 分: 都 0 链时照评分上爱琳莫, 达妮娅、千咲 2 链就换成爱达千。"""
+        check = self.compare(self.pools(self.tune, self.burst))
+        self.assertEqual((check.after, check.before), ([self.tune], [self.tune]))
+        self.assertLess(abs(check.rivals['Aemeath']['千咲/达妮娅/爱弥斯'] / check.after_total - 1), 0.02)
+        check = self.compare(self.pools(self.tune, self.burst, Denia=2, Chisa=2))
+        self.assertEqual((check.after, check.before), ([self.burst], [self.tune]))
+        self.assertGreater(check.after_total, check.before_total * 1.02)
+        # 反过来, 爱琳莫的队友命座高就不换
+        check = self.compare(self.pools(self.tune, self.burst, Denia=2, Chisa=2, Linnai=6, Mornye=2))
+        self.assertEqual(check.after, [self.tune])
+
+    def test_choose_team_says_why(self):
+        pools = self.pools(self.tune, self.burst, Denia=2, Chisa=2)
+        job, notes = choose_team(MATRIX_SINGULARITY, 1, pools, {}, state=self.state)
+        self.assertIs(job.candidate, self.burst)
+        self.assertTrue(notes[1].startswith('同一个主C的几支标准队各排一遍, 换一套整轮估高 '), notes)
+        self.assertIn('莫宁/琳奈/爱弥斯 → 千咲/达妮娅/爱弥斯', notes[1])
+        # 没换的也写上另一支估低多少
+        stays = self.pools(self.tune, self.burst, Mornye=2)
+        job, notes = choose_team(MATRIX_SINGULARITY, 1, stays, {}, state=self.state)
+        self.assertIs(job.candidate, self.tune)
+        self.assertRegex(notes[-1], '^爱弥斯换成别的标准队, 整轮估分: 千咲/达妮娅/爱弥斯 -[0-9.]+%$')
+        # 按配队表(没有 state)、稳态协议不比
+        for sub, state in ((MATRIX_SINGULARITY, None), (MATRIX_STABLE, self.state)):
+            job, notes = choose_team(sub, 1, pools, {}, state=state)
+            self.assertIs(job.candidate, self.tune)
+            self.assertEqual(notes, ())
+
+    def test_small_gain_is_not_worth_it(self):
+        pools = self.pools(self.tune, self.burst)
+        for total, winner in ((10190, self.tune), (10210, self.burst), (9000, self.tune)):
+            check = self.compare(pools, self.totals(([self.tune], 10000), ([self.burst], total)))
+            self.assertEqual(check.after, [winner])
+        check = self.compare(pools, self.totals(([self.tune], 10000), ([self.burst], 10190)))
+        self.assertEqual(check.notes(self.tune, pools.roster),
+                         ('爱弥斯换成别的标准队, 整轮估分: 千咲/达妮娅/爱弥斯 +1.9%(高不到 2% 不换)',))
+        # 估不出分(都是 0)、没时间比: 照评分
+        check = self.compare(pools, self.totals(([self.tune], 0), ([self.burst], 0)))
+        self.assertEqual((check.after, check.notes(self.tune, pools.roster)), ([self.tune], ()))
+        check = self.compare(pools, self.totals(([self.tune], 10000), ([self.burst], 20000)), SWAP_SECONDS=-1.0)
+        self.assertEqual(check.after, [self.tune])
+
+    def test_only_standard_teams_of_the_same_lead(self):
+        self.burst.standard = False  # 下位替代队不比
+        check = self.compare(self.pools(self.tune, self.burst, Denia=6, Chisa=6))
+        self.assertEqual((check.after, check.rivals), ([self.tune], {}))
+        check = self.compare(self.pools(self.tune, self.frost, Suisui=6))  # 两个主C各一支
+        self.assertEqual(check.rivals, {})
+
+    def test_remaining_limits_the_leads(self):
+        """只剩一队要打、上的是绯雪(命座高): 爱弥斯没排上, 不拿她的队去顶; 没定队数时两个主C都比。"""
+        self.frost.score = 6000
+        pools = self.pools(self.tune, self.burst, self.frost, Denia=6, Chisa=6)
+        self.assertEqual(self.compare(pools, remaining=1).rivals, {})
+        self.assertIn('Aemeath', self.compare(pools).rivals)
+
+    def test_others_are_planned_again(self):
+        """换了一支, 别的主C跟着重排: 千咲只有一个, 爱达千上了绯雪就用绯洛穗。"""
+        self.frost_chisa.score = 3108
+        pools = self.pools(self.tune, self.burst, self.frost, self.frost_chisa)
+        check = self.compare(pools, self.totals(([self.tune, self.frost_chisa], 10000), ([self.tune, self.frost], 9900),
+                                                ([self.burst, self.frost], 11000)))
+        self.assertEqual({id(team) for team in check.before}, {id(self.tune), id(self.frost_chisa)})
+        self.assertEqual(check.after, matrix_order([self.burst, self.frost]))
+        moves = check.notes(self.burst, pools.roster)[0]
+        self.assertIn('整轮估高 10.0%', moves)
+        self.assertIn('千咲/洛瑟菈/绯雪 → 穗穗/洛瑟菈/绯雪', moves)
+
+    def test_pushed_out_team_gets_another_look(self):
+        """换上爱达千以后重排把绯洛穗挤掉了(珂琳穗分高一点): 绯洛穗原来排着, 要再拿回来比一次。"""
+        self.tune.score, self.frost.score, self.burst.score, self.frost_chisa.score = 3100, 3090, 3010, 3000
+        ice = standard('Suisui', 'Linnai', 'Carlotta', score=3095)
+        pools = self.pools(self.tune, self.burst, self.frost, self.frost_chisa, ice)
+        check = self.compare(pools, self.totals(
+            ([self.tune, self.frost], 10000), ([self.burst, ice], 11000), ([self.tune, self.frost_chisa], 9000),
+            ([ice, self.frost_chisa], 8000), ([self.burst, self.frost], 12000)))
+        self.assertEqual({id(team) for team in check.after}, {id(self.burst), id(self.frost)})
+        self.assertEqual(check.after_total, 12000)
+        self.assertEqual(self.state.fixed, [self.burst, self.frost])
+
+    def test_swapped_team_stays_for_the_next_slots(self):
+        """第 1 队说换成爱达千, 后面几队就照它排: 差不到 2% 不悄悄换回去, 也不再写一遍; 评分那套高出 2% 才换回。"""
+        pools = self.pools(self.tune, self.burst)
+        check = self.compare(pools, self.totals(([self.tune], 10000), ([self.burst], 10500)))
+        self.assertEqual((check.after, self.state.fixed), ([self.burst], [self.burst]))
+        check = self.compare(pools, self.totals(([self.tune], 10000), ([self.burst], 9900)), fixed=[self.burst])
+        self.assertEqual((check.before, check.after, self.state.fixed), ([self.burst], [self.burst], [self.burst]))
+        self.assertEqual(check.notes(self.burst, pools.roster),
+                         ('爱弥斯换成别的标准队, 整轮估分: 莫宁/琳奈/爱弥斯 +1.0%(高不到 2% 不换)',))
+        check = self.compare(pools, self.totals(([self.tune], 10000), ([self.burst], 9700)), fixed=[self.burst])
+        self.assertEqual((check.after, self.state.fixed), ([self.tune], []))
+        self.assertEqual(check.notes(self.tune, pools.roster)[0],
+                         '同一个主C的几支标准队各排一遍, 换一套整轮估高 3.1%: 千咲/达妮娅/爱弥斯 → 莫宁/琳奈/爱弥斯')
+        # 换上的那队上不了了(千咲疲劳用光): 照评分排
+        check = self.compare(pools, self.totals(([self.tune], 10000)), fatigue={'Chisa': 0}, fixed=[self.burst])
+        self.assertEqual((check.after, self.state.fixed), ([self.tune], []))
+        # 另一支上不了了: 没什么可比, 换上的接着用
+        check = self.compare(pools, self.totals(([self.burst], 9000)), fatigue={'Mornye': 0}, fixed=[self.burst])
+        self.assertEqual((check.after, check.rivals, self.state.fixed), ([self.burst], {}, [self.burst]))
+
+    def test_same_people_are_not_a_move(self):
+        """前后两套里凑数那队是各自凑出来的, 人一样就不算换。"""
+        again = standard('Mornye', 'Linnai', 'Aemeath', score=1)
+        check = LineupCheck([self.tune], [again], 100.0, 100.0, {'Aemeath': {}})
+        self.assertEqual(check.notes(again), ())
 
 
 if __name__ == '__main__':

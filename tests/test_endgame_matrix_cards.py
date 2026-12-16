@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.char.BaseChar import CharType, Elements  # noqa: E402
 from src.endgame import damage_profile as dp  # noqa: E402
-from src.endgame.characters import ROVER, all_characters  # noqa: E402
+from src.endgame.characters import DUAL_MODES, ROVER, all_characters  # noqa: E402
 from src.endgame.matrix_buffs import texts_from_boxes  # noqa: E402
 from src.endgame.matrix_cards import (  # noqa: E402
     ALWAYS, APPLY_ANOMALY, APPLY_TUNE, DEALT, ECHO_CAST, ENEMY_ANOMALY, ENEMY_TUNE, SELF, SHIELD, STACK_FILL,
@@ -98,6 +98,19 @@ CORPUS = {
         '异常效应强化': '角色附加异常效应时，使目标受到伤害最终提升25%，持续30秒。敌人受到的聚爆效应伤害最终提升80%。',
     },
 }
+
+
+# 游戏「阵容推荐」(近期活跃玩家)里 S18 那 5 只怪上榜的队和带的增幅(12-14 截图), 主C写在最前
+PLAYED_S18 = (
+    ('异常效应强化', 'Hiyuki', 'Lucilla', 'Suisui'), ('异常效应强化', 'Hiyuki', 'Lucilla', 'Chisa'),
+    ('异常效应强化', 'YangYangSp', 'Chisa', 'Suisui'), ('异常效应强化', 'Cartethyia', 'Ciaccona', 'Chisa'),
+    ('异常效应强化', 'Cartethyia', 'Ciaccona', ROVER), ('谐度破坏强化', 'Aemeath', 'Linnai', 'Mornye'),
+    ('谐度破坏强化', 'Qingxiao', 'Denia', 'Mornye'), ('谐度破坏强化', 'Lucy', 'Rebecca', 'Mornye'),
+    ('基础伤害强化', 'Hsin', 'Suoming', 'Lily'), ('基础伤害强化', 'Hsin', 'Suoming', 'ShoreKeeper'),
+    ('基础伤害强化', 'Xigelika', 'Qiuyuan', 'Lily'), ('基础伤害强化', 'Phrolova', 'Cantarella', 'ShoreKeeper'),
+    ('通用强化', 'Augusta', 'Iuno', 'ShoreKeeper'), ('通用强化', 'Camellya', 'Sanhua', 'Verina'),
+    ('通用强化', 'Aemeath', 'Denia', 'Chisa'),  # 这期异常效应的 +80% 只给霜渐, 通用多给共鸣解放 +20%
+)
 
 
 def card(season, title):
@@ -201,6 +214,10 @@ class DamageProfileTest(unittest.TestCase):
             self.assertTrue(set(profile.applies) <= set(dp.ANOMALIES) | set(dp.OFF_STATES)
                             | {dp.RUPTURE_INT, dp.CONVERGE_INT}, profile)
 
+    def test_every_mode_tagged(self):
+        """每个双模态角色的两个模态都有自己的伤害构成。"""
+        self.assertEqual(set(dp.MODE_PROFILES), {(name, mode) for name, modes in DUAL_MODES.items() for mode in modes})
+
     def test_modes_by_teammates(self):
         self.assertIs(dp.char_damage('Hsin', members=('Hsin', 'Suoming', 'Lily')), dp.MODE_PROFILES[('Hsin', '同奏')])
         self.assertIs(dp.char_damage('Hsin', Elements.ELECTRIC, members=('Hsin', ROVER, 'Suisui')),
@@ -236,6 +253,13 @@ class CardScoreTest(unittest.TestCase):
         # 别的期: 声骸技能队、导电异常队
         self.assertEqual(best('S20', 'Galbrena', 'Qiuyuan', 'ShoreKeeper'), '基础伤害强化')
         self.assertEqual(best('S16', 'Hsin', ROVER, 'Suisui', rover_form=Elements.ELECTRIC), '异常效应强化')
+
+    def test_players_pick_the_same(self):
+        """玩家实际带的那张, 算出来不比最好的低 3% 以上(12 支一样, 卡提希娅两队和清宵队是前两张差不多)。"""
+        cards = [parse_card(title, text) for title, text in CORPUS['S18'].items()]
+        for title, *members in PLAYED_S18:
+            ranking = rank_cards(cards, team(*members, rover_form=Elements.WIND if ROVER in members else None))
+            self.assertGreater(dict(ranking)[title], ranking[0][1] * 0.97, (members, ranking))
 
     def test_sync_needs_a_responder(self):
         """响应同奏: 能响应的人(锁暝、心)上场时别人身上有同奏才算; 今汐只给不响应。"""

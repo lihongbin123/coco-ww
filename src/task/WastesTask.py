@@ -23,12 +23,11 @@ import cv2
 
 from ok import Logger
 from src.endgame.axis_catalog import MODE_WASTES, build_catalog
-from src.endgame.characters import DUAL_MODES, ELEMENT_ZH, ROVER, ROVER_FORM_ZH, member_zh, team_zh
+from src.endgame.characters import ELEMENT_ZH, ROVER, ROVER_FORM_ZH, member_zh, team_zh
 from src.endgame.formation import (
     LEARNED_FOLDER, REF_WIDTH, WASTES_LIST, WASTES_LIST_SCROLL_POINT, WASTES_SCROLLBAR_SPAN,
     WASTES_SCROLLBAR_THUMB_XS, WASTES_SCROLLBAR_TRACK_XS, WASTES_SCROLLBAR_X, HeadLibrary, card_click_point,
-    card_element, list_cards, mode_icon_point, mode_selected_side, no_fatigue, preview_names, read_preview,
-    selected_cards, unknown_cards,
+    card_element, list_cards, no_fatigue, preview_names, read_preview, selected_cards, unknown_cards,
 )
 from src.endgame.last_runs import save_last_run
 from src.endgame.planner import WASTES_HALVES, WASTES_LABELS, WASTES_LOWER, WASTES_UPPER, plan_wastes, team_element
@@ -100,7 +99,10 @@ class WastesTask(WWOneTimeTask, BaseCombatTask):
     page_list_down = TowerTask.page_list_down
     wheel_list = TowerTask.wheel_list
     wheel_at = TowerTask.wheel_at
+    switch_modes = TowerTask.switch_modes
+    switch_mode = TowerTask.switch_mode
     read_mode = TowerTask.read_mode
+    modes_not_set = TowerTask.modes_not_set
     dismiss_arena_details = TowerTask.dismiss_arena_details
     find_start_marker = TowerTask.find_start_marker
     handle_overwrite_dialog = TowerTask.handle_overwrite_dialog
@@ -488,32 +490,19 @@ class WastesTask(WWOneTimeTask, BaseCombatTask):
         return False
 
     def set_modes_for(self, half, pick):
-        """双模态角色切到轴要的模态: ✦ 打开「共鸣模态临时切换」, 点这队的页签, 再和深塔一样点另一个模态图标。"""
-        modes = pick.entry.char_modes or {}
-        wanted = [(slot, name, modes[name]) for slot, name in enumerate(pick.order) if name in modes]
-        if not wanted:
+        """双模态角色切到这支队用的模态: ✦ 打开「共鸣模态临时切换」, 点这队的页签, 再和深塔一样切(switch_modes)。"""
+        if not pick.entry.play_modes:
             return True, ''
         self.click_ref(*MODE_BUTTON, after_sleep=1.2)
         if self.wait_kind((PAGE_MODES,), time_out=4) != PAGE_MODES:
-            return False, '没打开共鸣模态切换面板'
+            return self.modes_not_set(pick.entry, pick.order, '没打开共鸣模态切换面板')
         try:
             self.click_ref(*MODE_TABS[half], after_sleep=1.0)
-            for slot, name, mode in wanted:
-                for attempt in range(3):
-                    current = self.read_mode(slot, DUAL_MODES.get(name, (mode,)))
-                    if current == mode:
-                        self.log_info(f'{WASTES_LABELS[half]} {member_zh(name)}用{mode}模态')
-                        break
-                    side = mode_selected_side(self.next_frame(), slot)
-                    target = 1 - side if side is not None else attempt % 2
-                    self.click_ref(*mode_icon_point(slot, target), after_sleep=1.0)
-                else:
-                    return False, f'{member_zh(name)}没切到{mode}模态'
+            return self.switch_modes(pick.entry, pick.order, label=f'{WASTES_LABELS[half]} ')
         finally:
             self.send_key('esc', after_sleep=1.2)
             if self.read_page().kind == PAGE_MODES:
                 self.send_key('esc', after_sleep=1.2)
-        return True, ''
 
     # ---------------- 信物 ----------------
 

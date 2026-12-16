@@ -16,8 +16,9 @@
 队伍实力 = 这队一局打出的伤害, 折成「倍率 1、不抗不克」时的分:
 - 没打过的队按主C命座、角色新旧、队伍类别估(prior_strength)。单位是这期第 1 轮一只 boss 满血(4680 分):
   2~3 链主C ≈ 2 只, 6 链 ≈ 5~6 只(用户说的「2/3 链一周目一个半到两个 boss、6 链三到五个」, 扣掉打死一只
-  等下一只的时间正好对得上; 这期 14 队的记录也对得上)。
-- 打过的按记录学(MatrixStore): 得分按当时的进度、怪、倍率倒推实力; 新的记录权重高(HALF_LIFE_DAYS 减半)。
+  等下一只的时间正好对得上; 这期 14 队的记录也对得上)。限定五星队友的命座也算(team_chain_factor, 用户 12-16 要的)。
+- 打过的按记录学(MatrixStore): 得分按当时的进度、怪、倍率倒推实力; 新的记录权重高(HALF_LIFE_DAYS 减半);
+  打的时候和现在命座不一样按命座换算。
   没打过的队用「同一个主C的队」和「全部队整体」比先验偏强偏弱多少修正。主C、命座、新旧、属性、体系,
   怪的抗性、推荐体系, 这些每期都有的东西就是跨期通用的标识; 每期的怪、血量、倍率从游戏里读、从记录里解。
 
@@ -31,15 +32,15 @@ import os
 import random
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from src.char.BaseChar import CharType, Elements
 from src.endgame.axis_catalog import (
     KIND_ADVANCED, KIND_FILL, KIND_GENERIC, KIND_NATIVE, KIND_NORMAL, KIND_OWN, KIND_WHEELCHAIR,
 )
-from src.endgame.characters import CHEAP_CHAINS, ELEMENT_ZH, FOUR_STARS, ROVER, team_zh
-from src.endgame.damage_profile import team_damage
+from src.endgame.characters import CHEAP_CHAINS, ELEMENT_ZH, FOUR_STARS, ROVER, team_modes, team_zh
+from src.endgame.damage_profile import own_chain, team_chain, team_damage
 from src.endgame.matrix_cards import card_gain, parse_card, rank_cards
 from src.endgame.planner import counted_chain, member_profile, release_rank, team_element
 
@@ -66,9 +67,15 @@ CHAR_SYSTEMS = {
     'Phoebe': (SYS_ANOMALY,), 'Zani': (SYS_ANOMALY,),
     'Hsin': (SYS_TUNE,), 'Suoming': (SYS_TUNE,),
     'Galbrena': (SYS_ECHO,), 'Qiuyuan': (SYS_ECHO,),
+    'Luhesi': (SYS_BREAK,), 'Qingxiao': (SYS_BREAK,),  # 集谐
 }
-# 双模态角色: 轴写了用哪个模态就只算那一个
-MODE_SYSTEMS = {('Aemeath', '震谐'): SYS_BREAK, ('Aemeath', '聚爆'): SYS_ANOMALY}
+# 双模态角色: 只算这支队用的那个模态的(轴写的, 没写的按队友定, 见 characters.MODE_RULES); 定不下来的用上面那行
+MODE_SYSTEMS = {
+    ('Aemeath', '震谐'): SYS_BREAK, ('Aemeath', '聚爆'): SYS_ANOMALY,
+    ('Hsin', '同奏'): SYS_TUNE, ('Hsin', '电磁'): SYS_ANOMALY,
+    ('Lucilla', '霜渐'): SYS_ANOMALY, ('Lucilla', '声骸'): SYS_ECHO,
+    ('Denia', '聚爆'): SYS_ANOMALY, ('Denia', '集谐'): SYS_BREAK,
+}
 ROVER_SYSTEMS = {Elements.WIND: (SYS_ANOMALY,), Elements.SPECTRO: (SYS_ANOMALY,)}  # 风主风蚀、光主光噪
 # 增幅回路卡名里认体系的字(这期: 通用强化 / 异常效应强化 / 基础伤害强化(护盾、声骸技能、同奏) / 谐度破坏强化)
 CARD_WORDS = {
@@ -126,8 +133,10 @@ def char_systems(name, rover_form=None, modes=None):
 
 
 def team_systems(members, rover_form=None, modes=None):
-    """队伍的体系和分量 ((体系, 权重), …): 主C带的权重 1, 队友带的 SIDE_WEIGHT; 谁都没有 = ((通用, 1.0),)。"""
+    """队伍的体系和分量 ((体系, 权重), …): 主C带的权重 1, 队友带的 SIDE_WEIGHT; 谁都没有 = ((通用, 1.0),)。
+    双模态角色 modes 里没给的按队友定。"""
     main = set(leads(members, rover_form))
+    modes = team_modes(members, modes, rover_form)
     weights = {}
     for name in members:
         weight = 1.0 if name in main else SIDE_WEIGHT
@@ -149,6 +158,26 @@ def card_for(systems, titles, general=True):
                 if title and word in simplify(title):
                     return index, title
     return None
+
+
+# 队里有双模态的人: 先带模态对应的那张(用户 12-16 定的: 爱弥斯聚爆 → 异常效应, 震谐 → 谐度破坏), 不是哪张算得高带哪张。
+# 它估得比最好的低这么多以上(这期那张对这队没什么用)才不带; nanoka 上 1~20 期爱弥斯两种模态的标准队最多低 8.9%
+MODE_CARD_SLACK = 0.10
+
+
+def prefer_mode_card(ranking, members, rover_form=None, modes=None, measured=()):
+    """按倍数从高到低排的 [(卡名, 倍数)]: 双模态的人模态定了的队, 主C体系对应的那张挪到最前, 别的队不动。
+    measured: 这队带过、能互相比的卡(card_corrections); 那张和最好的都带过了, 就照打出来的排。"""
+    modes = team_modes(members, modes, rover_form)
+    if not ranking or not modes:
+        return ranking
+    gains = dict(ranking)
+    hits = [card_for((pair,), list(gains), general=False) for pair in team_systems(members, rover_form, modes)]
+    mine = max((hit[1] for hit in hits if hit), key=gains.get, default=None)
+    best, top = ranking[0]
+    if mine in (None, best) or gains[mine] < top * (1 - MODE_CARD_SLACK) or {mine, best} <= set(measured):
+        return ranking
+    return [(mine, gains[mine])] + [pair for pair in ranking if pair[0] != mine]
 
 
 # ---------------- 怪 ----------------
@@ -578,45 +607,93 @@ def infer_strength(points, profile, start, season, resist=True):
 # ---------------- 排先后 ----------------
 
 WINDOW = 3  # 每队最多比「从弱到强」的位置提前、推后几位: 大体还是弱的先上(用户的经验), 只在附近挑对得上怪的
-SEARCH_KICKS = 30  # 局部搜到头以后随机挪两队再搜, 最多这么多次
+SEARCH_KICKS = 60  # 局部搜到头以后随机挪两队再搜的次数: 20 来队搜一次约 0.1 秒, 比搜 1000 次的平均低 0.14%, 最多低 1.2%
 SEARCH_SECONDS = 1.5  # 最多搜这么久(一般用不完)
 KEEP_RULE = 0.01  # 排出来的比从弱到强高不到 1% 就照从弱到强: 模型不准, 小差别不折腾
 
 
-def _run(order, start, season, resist, states=None, begin=0):
-    """顺序打下去: states[k] = (第 k 队开打时的进度, 前 k 队的总分); 从第 begin 队往后算。"""
-    states = list(states[:begin + 1]) if states else [(start, 0.0)]
-    progress, total = states[begin]
-    for profile in order[begin:]:
-        result = fight(profile.strength, profile, progress, season, resist)
-        progress, total = result.end, total + result.points
-        states.append((progress, total))
-    return states
+class _Board:
+    """搜先后一次要模拟几万队: 每轮每只怪的分值、每队打每只怪的系数先算好, 只剩加减。打出来和 fight 一样, 不记经过的怪。
+    这里的队都是序号(第几弱, teams 的下标), 顺序 = 序号的列表。"""
+
+    def __init__(self, teams, start, season, resist):
+        self.season, self.count, self.rows = season, len(season.enemies), {}
+        self.teams = [(max(0.0, float(team.strength)), team.strength * KILL_OVERHEAD,
+                       [affinity(team, enemy, resist) for enemy in season.enemies]) for team in teams]
+        # 打到哪、前面几队的总分: (第几轮, 第几只, 剩的血, 总分)
+        self.start = start.round, min(max(0, start.index), self.count - 1), min(1.0, max(0.0, start.hp)), 0.0
+
+    def row(self, round_):
+        """这一轮每只怪 (满血要花的实力, 满血值的分, 打死的奖励)。"""
+        if round_ not in self.rows:
+            self.rows[round_] = [(self.season.full_hp(round_, enemy), self.season.full_points(round_, enemy.chest),
+                                  CHEST_BONUS if enemy.chest else 0) for enemy in self.season.enemies]
+        return self.rows[round_]
+
+    def play(self, team, state):
+        """这队从 state 开打 -> 打完的 state。"""
+        round_, index, hp, total = state
+        budget, overhead, rates = self.teams[team]
+        points, row = 0.0, self.row(round_)
+        for _ in range(MAX_SEGMENTS):
+            if budget <= 0:
+                break
+            full, value, bonus = row[index]
+            need = hp * full / rates[index]
+            if budget < need:
+                dealt = budget * rates[index] / full
+                points += dealt * value
+                hp -= dealt
+                break
+            budget -= need + overhead
+            points += hp * value + bonus
+            index, hp = index + 1, 1.0
+            if index >= self.count:
+                round_, index = round_ + 1, 0
+                row = self.row(round_)
+        return round_, index, hp, total + points
+
+    def run(self, order, states=None, begin=0):
+        """按这个顺序打下去: states[k] = 第 k 队开打时的 state; 从第 begin 队往后算。"""
+        states = list(states[:begin + 1]) if states else [self.start]
+        state = states[begin]
+        for team in order[begin:]:
+            state = self.play(team, state)
+            states.append(state)
+        return states
 
 
-def _local_search(order, start, season, resist, allowed, deadline):
-    """两两换位置、把一队挪到别处(挪完要 allowed), 有更高的就换, 换到没得换(或到时间)。-> (顺序, states)。"""
-    states = _run(order, start, season, resist)
+def _local_search(order, board, window, deadline):
+    """两两换位置、把一队挪到别处(挪完要 _in_window), 有更高的就换, 换到没得换(或到时间)。-> (顺序, 总分)。"""
+    states = board.run(order)
     count = len(order)
     improved = True
     while improved and time.monotonic() < deadline:
         improved = False
-        best = states[-1][1]
+        best = states[-1][3]
         for first in range(count):
             for second in range(count):
-                if first == second:
+                if first == second or abs(second - order[first]) > window:
                     continue
-                moves = [_moved(order, first, second)]
+                trials = [_moved(order, first, second)]
                 if first < second:
-                    moves.append(_swapped(order, first, second))
-                for trial in moves:
-                    if not allowed(trial):
+                    trials.append(_swapped(order, first, second))
+                for trial in trials:
+                    if not _in_window(trial, window):
                         continue
-                    trial_states = _run(trial, start, season, resist, states, min(first, second))
-                    if trial_states[-1][1] > best + 1e-6:
+                    trial_states = board.run(trial, states, min(first, second))
+                    if trial_states[-1][3] > best + 1e-6:
                         order, states, improved = trial, trial_states, True
-                        best = states[-1][1]
-    return order, states
+                        best = states[-1][3]
+    return order, states[-1][3]
+
+
+def _in_window(order, window):
+    """每队离「从弱到强」的位置都不超过 window。"""
+    for index, team in enumerate(order):
+        if index - team > window or team - index > window:
+            return False
+    return True
 
 
 def plan_order(profiles, start, season, resist=True, window=WINDOW, seconds=SEARCH_SECONDS):
@@ -624,36 +701,30 @@ def plan_order(profiles, start, season, resist=True, window=WINDOW, seconds=SEAR
     从「从弱到强」开始局部搜(两两换位置、挪位置, 每队离从弱到强的位置不超过 window), 搜到头了随机挪两队再搜
     (迭代局部搜索, 种子固定: 同样的输入排出来一样); 最好的比从弱到强高不到 KEEP_RULE 就照从弱到强。"""
     rule = sorted(profiles, key=lambda profile: profile.strength)
-    rule_total = _run(rule, start, season, resist)[-1][1]
+    board, best = _Board(rule, start, season, resist), list(range(len(rule)))
+    best_total = rule_total = board.run(best)[-1][3]
     if len(rule) < 2:
         return rule, rule_total, rule_total
-    rank = {id(profile): index for index, profile in enumerate(rule)}
-
-    def allowed(order):
-        return all(abs(index - rank[id(profile)]) <= window for index, profile in enumerate(order))
-
     deadline = time.monotonic() + seconds
     rng = random.Random(len(rule) * 7919 + start.round * 31 + start.index)
-    best, best_total = rule, rule_total
     current, current_total = None, None
     for _kick in range(SEARCH_KICKS + 1):
         if time.monotonic() >= deadline:
             break
-        trial = list(rule if current is None else current)
+        trial = list(best if current is None else current)
         if current is not None:
             for _ in range(2):  # 随机挪两队(挪出窗口的不要)
                 moved = _moved(trial, rng.randrange(len(trial)), rng.randrange(len(trial)))
-                if allowed(moved):
+                if _in_window(moved, window):
                     trial = moved
-        trial, states = _local_search(trial, start, season, resist, allowed, deadline)
-        total = states[-1][1]
+        trial, total = _local_search(trial, board, window, deadline)
         if current is None or total >= current_total:
             current, current_total = trial, total
         if total > best_total + 1e-6:
             best, best_total = trial, total
     if best_total < rule_total * (1 + KEEP_RULE):
         return rule, rule_total, rule_total
-    return best, best_total, rule_total
+    return [rule[team] for team in best], best_total, rule_total
 
 
 def _moved(order, source, target):
@@ -697,7 +768,23 @@ def chain_factor(chain):
     return CHAIN_FACTORS[min(len(CHAIN_FACTORS) - 1, max(0, int(chain or 0)))]
 
 
-def prior_strength(members, roster=None, rover_form=None, kind=KIND_NORMAL, templates=()):
+def team_chain_factor(members, lead, roster=None, rover_form=None, modes=None):
+    """全队的命座让一局的伤害乘多少(都 0 链 = 1): 主C按 chain_factor; 队友(限定五星)自己多打的按占一队的份加上去
+    (两成、一成: 主C命座越高越显不出来), 给全队的增伤再乘上去(damage_profile.TEAM_CHAINS)。"""
+    if roster is None:
+        return 1.0
+    modes = team_modes(members, modes, rover_form)
+    total, buff = chain_factor(counted_chain(lead, roster, rover_form)), 1.0
+    for name in members:
+        chain = counted_chain(name, roster, rover_form) if name != lead else 0
+        if chain:
+            role = member_profile(name, rover_form)[0]
+            total += (SUPPORT_SHARE if role == CharType.HEALER else SUB_SHARE) * (own_chain(role, chain) - 1)
+            buff *= team_chain(name, chain, role, modes.get(name))
+    return total * buff
+
+
+def prior_strength(members, roster=None, rover_form=None, kind=KIND_NORMAL, templates=(), modes=None):
     """没打过的队估实力(倍率 1 的分)。"""
     lead = lead_of(members, roster, rover_form)
     template = TEMPLATE_FACTOR if set(templates or ()) & set(members) else 1.0
@@ -706,9 +793,9 @@ def prior_strength(members, roster=None, rover_form=None, kind=KIND_NORMAL, temp
         return UNIT * NO_LEAD * kind_factor * template
     rank = release_rank().get(lead, 0.5)
     base = BASE_OLD + (BASE_NEW - BASE_OLD) * rank
-    chain = counted_chain(lead, roster, rover_form) if roster is not None else 0
     rarity = FOUR_STAR_LEAD if lead in FOUR_STARS else STANDARD_LEAD if lead in CHEAP_CHAINS else 1.0
-    return UNIT * base * chain_factor(chain) * rarity * kind_factor * template
+    chains = team_chain_factor(members, lead, roster, rover_form, modes)
+    return UNIT * base * chains * rarity * kind_factor * template
 
 
 def profile_key(members, rover_form=None, templates=()):
@@ -756,6 +843,7 @@ class FightRecord:
     templates: tuple = ()
     kind: str = KIND_NORMAL
     chain: int = 0  # 当时主C几链(counted_chain)
+    chains: dict | None = None  # 当时全队各几链 {类名: 链}(counted_chain, 0 链的不写); None = 12-16 以前的, 只记了主C
     buff: str = ''
     total: float = 0.0
     time: float = 0.0
@@ -773,6 +861,8 @@ class FightRecord:
         }
         if self.fallen:
             data['fallen'] = True
+        if self.chains is not None:
+            data['chains'] = dict(self.chains)
         if self.modes:
             data['modes'] = dict(self.modes)
         if self.end is not None:
@@ -786,9 +876,14 @@ class FightRecord:
                    points=float(data['points']), end=Progress(*end) if end else None,
                    rover_form=_form_of(data.get('form', '')), modes=dict(data.get('modes') or {}),
                    templates=tuple(data.get('templates') or ()), kind=str(data.get('kind') or KIND_NORMAL),
-                   chain=int(data.get('chain') or 0), buff=str(data.get('buff') or ''),
+                   chain=int(data.get('chain') or 0), chains=_chains_from(data.get('chains')),
+                   buff=str(data.get('buff') or ''),
                    total=float(data.get('total') or 0), time=float(data.get('time') or 0),
                    fallen=bool(data.get('fallen')))
+
+
+def _chains_from(data):
+    return {str(name): int(chain) for name, chain in data.items()} if isinstance(data, dict) else None
 
 
 def _progress_tuple(progress):
@@ -941,6 +1036,18 @@ class MatrixStore:
             self.solve_points(season)
         self._observed = None
 
+    def fill_chains(self, roster):
+        """12-16 以前的记录只记了主C几链: 队友的按现在的角色库补上(隔得不久, 当没变过); 下次存盘一起存。"""
+        if roster is None:
+            return
+        for record in self.records:
+            if record.chains is None:
+                record.chains = recorded_chains(record.members, roster, record.rover_form)
+                lead = lead_of(record.members, roster, record.rover_form)
+                if lead is not None:
+                    record.chains[lead] = record.chain
+                self._observed = None
+
     def solve_points(self, season):
         """这期每只怪满血值多少分: 每条有起止进度的记录是一个方程(得分 - 打死宝箱的奖励 = Σ 打掉的血 x 满血分),
         带一点默认值当先验, 逐个变量轮流解(岭回归的坐标下降)。只写记录里打到过的轮。"""
@@ -996,20 +1103,23 @@ class MatrixStore:
             # 当期的共鸣者强化、带的增幅回路折掉: 学的是不带强化、不带卡的实力
             lead = _recorded_lead(record)
             strength = infer_strength(record.points, profile, record.start, season) / boost_factor(
-                record.members, season.boosts, record.rover_form, _ChainRoster(lead, record.chain))
+                record.members, season.boosts, record.rover_form, _RecordRoster(record))
             strength /= recorded_card_gain(record, season, lead)
             age = max(0.0, (now - record.time) / 86400) if record.time else 0.0
             out.append((record, strength, _recorded_prior(record), 0.5 ** (age / HALF_LIFE_DAYS)))
         self._observed = out
         return out
 
-    def card_corrections(self, key):
+    def card_corrections(self, key, modes=None):
         """这队带每张卡打出来比估的强多少 {卡名: 倍数}: 同一队带不同卡打的记录(都折掉了估的卡收益)互相比,
-        比这队平均强的卡往上修; 只带过一种卡的没法比(空)。有人倒着打完的、不知道卡说明的记录不算。"""
+        比这队平均强的卡往上修; 只带过一种卡的没法比(空)。有人倒着打完的、不知道卡说明的记录不算;
+        给了 modes(characters.team_modes)的话, 双模态的人当时用的模态不是这样的也不算。"""
         rows = []
         for record, strength, _prior, weight in self.observed():
             season = self.seasons.get(record.season)
             if record.key != key or strength <= 0 or record.fallen or season is None or record.buff not in season.cards:
+                continue
+            if modes is not None and team_modes(record.members, record.modes, record.rover_form) != modes:
                 continue
             rows.append((record.buff, math.log(strength), weight))
         titles = {title for title, _value, _weight in rows}
@@ -1024,19 +1134,23 @@ class MatrixStore:
             out[title] = math.exp(sum(weight * (value - mean) for value, weight in mine) / (weight_sum + CARD_SHRINK))
         return out
 
-    def card_ranking(self, members, rover_form=None, modes=None, cards=(), roster=None, templates=()):
-        """这队带这期每张卡的增伤倍数(含学到的修正) [(卡名, 倍数)], 从高到低; 没有卡的说明 []。"""
+    def card_ranking(self, members, rover_form=None, modes=None, cards=(), roster=None, templates=(), learned=True):
+        """这队带这期每张卡的增伤倍数(learned: 含学到的修正) [(卡名, 倍数)], 第一个是要带的: 从高到低, 双模态的队模态
+        对应的那张在最前(prefer_mode_card); 没有卡的说明 []。"""
         cards = list(cards or ())
         if not cards:
             return []
         members = tuple(members)
+        modes = team_modes(members, modes, rover_form)
         team = team_damage(members, rover_form, modes, lead_of(members, roster, rover_form))
-        return rank_cards(cards, team, self.card_corrections(profile_key(members, rover_form, templates)))
+        fixes = self.card_corrections(profile_key(members, rover_form, templates), modes) if learned else {}
+        return prefer_mode_card(rank_cards(cards, team, fixes), members, rover_form, modes, fixes)
 
-    def card_choice(self, members, rover_form=None, modes=None, cards=(), card=None, roster=None, templates=()):
-        """这队带卡的增伤倍数 -> (卡名, 倍数): card 给了(这期有这张)就算这张, 不然取最好的那张;
+    def card_choice(self, members, rover_form=None, modes=None, cards=(), card=None, roster=None, templates=(),
+                    learned=True):
+        """这队带卡的增伤倍数 -> (卡名, 倍数): card 给了(这期有这张)就算这张, 不然取 card_ranking 要带的那张;
         没有卡的说明 ('', DEFAULT_CARD_GAIN)。"""
-        ranking = self.card_ranking(members, rover_form, modes, cards, roster, templates)
+        ranking = self.card_ranking(members, rover_form, modes, cards, roster, templates, learned)
         if not ranking:
             return '', DEFAULT_CARD_GAIN
         return next((pair for pair in ranking if card and pair[0] == card), ranking[0])
@@ -1056,45 +1170,67 @@ class MatrixStore:
         return math.exp(shift)
 
     def profile(self, members, roster=None, rover_form=None, modes=None, kind=KIND_NORMAL, templates=(),
-                candidate=None, boosts=None, cards=None, card=None):
+                candidate=None, boosts=None, cards=None, card=None, even=False):
         """一支队排先后用的样子: 先验(按记录修正) + 这队自己的记录(按命座变化换算), 再乘这期的共鸣者强化(boosts)
-        和要带的增幅回路(cards = 这期的卡 [Card], card = 带哪张; 没给带哪张按最好的那张; 没有卡的说明按 DEFAULT_CARD_GAIN)。"""
+        和要带的增幅回路(cards = 这期的卡 [Card], card = 带哪张; 没给带哪张按最好的那张; 没有卡的说明按 DEFAULT_CARD_GAIN)。
+        even: 拿同一个主C打过的队和没打过的队比, 要一视同仁: 学到的选卡修正只有打过的队有, 不算; 自己的记录也取对数平均
+        (和 adjustment 一样)。不然打过的队平白高一两成。"""
         members = tuple(members)
         templates = tuple(name for name in templates or () if name in members)
         key = profile_key(members, rover_form, templates)
         lead = lead_of(members, roster, rover_form)
-        prior = prior_strength(members, roster, rover_form, kind, templates)
+        prior = prior_strength(members, roster, rover_form, kind, templates, modes)
         base = prior * self.adjustment(lead)
-        chain_now = counted_chain(lead, roster, rover_form) if lead is not None and roster is not None else None
 
         def scaled(strength, record):  # 打的时候和现在命座不一样: 按命座换算(不知道现在几链就不换算)
-            return strength if chain_now is None else strength * chain_factor(chain_now) / chain_factor(record.chain)
+            if lead is None or roster is None:
+                return strength
+            return strength * team_chain_factor(members, lead, roster, rover_form, modes) \
+                / team_chain_factor(members, lead, _RecordRoster(record, lead, roster), rover_form, modes)
 
         own = [(scaled(strength, record), weight)
                for record, strength, _prior, weight in self.observed() if record.key == key and strength > 0]
         if own:
             total = PRIOR_WEIGHT + sum(weight for _strength, weight in own)
-            strength = (base * PRIOR_WEIGHT + sum(value * weight for value, weight in own)) / total
+            if even:
+                strength = math.exp((math.log(base) * PRIOR_WEIGHT
+                                     + sum(math.log(value) * weight for value, weight in own)) / total)
+            else:
+                strength = (base * PRIOR_WEIGHT + sum(value * weight for value, weight in own)) / total
         else:
             strength = base
         strength *= boost_factor(members, boosts, rover_form, roster)
-        strength *= self.card_choice(members, rover_form, modes, cards, card, roster, templates)[1]
+        strength *= self.card_choice(members, rover_form, modes, cards, card, roster, templates, learned=not even)[1]
         return TeamProfile(key, members, rover_form, team_element(members, rover_form),
                            team_systems(members, rover_form, modes), strength, prior, len(own), candidate)
 
 
-class _ChainRoster:
-    """只知道主C几链时给 prior_strength 用的角色库。"""
+class _RecordRoster:
+    """打这条记录的时候各人几链, 当角色库用。12-16 以前的记录只记了主C(lead)几链, 队友的看 now(现在的角色库), 没给算 0。"""
 
-    def __init__(self, lead, chain):
-        self.lead, self.value = lead, chain
+    def __init__(self, record, lead=None, now=None):
+        self.chains, self.now = record.chains, now
+        if self.chains is None:
+            self.lead, self.value = lead or _recorded_lead(record), record.chain
 
-    def chain(self, name, _form=None):
-        return self.value if name == self.lead else 0
+    def chain(self, name, form=None):
+        if self.chains is not None:
+            return self.chains.get(name, 0)
+        if name == self.lead:
+            return self.value
+        return self.now.chain(name, form) if self.now is not None else 0
+
+
+def recorded_chains(members, roster, rover_form=None):
+    """这队各几链 {类名: 链}(counted_chain, 0 链的不写), 记进 FightRecord.chains; 没有角色库 None(不知道)。"""
+    if roster is None:
+        return None
+    chains = {name: counted_chain(name, roster, rover_form) for name in members}
+    return {name: chain for name, chain in chains.items() if chain}
 
 
 def _recorded_lead(record):
-    return lead_of(record.members, None, record.rover_form)
+    return lead_of(record.members, _RecordRoster(record) if record.chains is not None else None, record.rover_form)
 
 
 def recorded_card_gain(record, season, lead=None):
@@ -1107,9 +1243,8 @@ def recorded_card_gain(record, season, lead=None):
 
 
 def _recorded_prior(record):
-    lead = _recorded_lead(record)
-    return prior_strength(record.members, _ChainRoster(lead, record.chain), record.rover_form, record.kind,
-                          record.templates)
+    return prior_strength(record.members, _RecordRoster(record), record.rover_form, record.kind, record.templates,
+                          record.modes)
 
 
 # ---------------- 打本时用 ----------------
@@ -1117,23 +1252,41 @@ def _recorded_prior(record):
 @dataclass
 class MatrixState:
     """自动矩阵这一队开打前读到的: 这期的怪、现在打到哪; 挑队时拿来排先后。
-    templates(类名们) -> 这队里从模板角色选的人(MatrixTask.templates_for); resist = 管不管怪的抗性。"""
+    templates(类名们) -> 这队里从模板角色选的人(MatrixTask.templates_for); resist = 管不管怪的抗性;
+    fixed = 前面几队比完换上的标准队(matrix_run.compare_lineups 记的, 一次跑的几队共用这个列表): 接着照它排。"""
     season: Season
     progress: Progress
     store: MatrixStore
     resist: bool = True
     templates: object = None
+    fixed: list = field(default_factory=list)
+
+
+def candidate_profiles(candidates, state, roster=None, cache=None, even=False):
+    """这几队(planner.Candidate)各算一份 TeamProfile(even 见 MatrixStore.profile)。cache = 空字典: 接连估几套差不多的
+    队时, 算过的队不重算。"""
+    profiles, cache = [], {} if cache is None else cache
+    for candidate in candidates:
+        entry = candidate.entry
+        members = tuple(candidate.order or entry.members)
+        key = members, entry.rover_form, entry.kind, tuple(sorted(entry.play_modes.items()))
+        if key not in cache:
+            templates = tuple(state.templates(members)) if state.templates is not None else ()
+            cache[key] = state.store.profile(members, roster, entry.rover_form, entry.play_modes, entry.kind, templates,
+                                             None, state.season.boosts, state.season.card_list(), even=even)
+        profiles.append(replace(cache[key], candidate=candidate))
+    return profiles
+
+
+def estimate_total(candidates, state, roster=None, cache=None):
+    """这几队从现在打到完估共多少分, 只拿来比几套队: 打过的、没打过的一视同仁(even), 比 order_candidates 估的低一些。"""
+    profiles = candidate_profiles(candidates, state, roster, cache, even=True)
+    return plan_order(profiles, state.progress, state.season, state.resist)[1]
 
 
 def order_candidates(candidates, state, roster=None):
     """按模型排这几队(planner.Candidate)的出场顺序 -> (排好的 Candidate 列表, 说明)。"""
-    profiles = []
-    for candidate in candidates:
-        entry = candidate.entry
-        members = tuple(candidate.order or entry.members)
-        templates = tuple(state.templates(members)) if state.templates is not None else ()
-        profiles.append(state.store.profile(members, roster, entry.rover_form, entry.char_modes, entry.kind, templates,
-                                            candidate, state.season.boosts, state.season.card_list()))
+    profiles = candidate_profiles(candidates, state, roster)
     order, total, rule_total = plan_order(profiles, state.progress, state.season, state.resist)
     plan = forecast(order, state.progress, state.season, state.resist)
     first, result = plan[0]

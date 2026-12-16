@@ -5,6 +5,7 @@
 
 在 coco-ww 根目录跑:  python\\python.exe -X utf8 -m unittest tests.test_endgame_matrix_run
 """
+import itertools
 import os
 import sys
 import time
@@ -36,7 +37,9 @@ from src.endgame.roster import Roster  # noqa: E402
 from src.endgame.planner import (  # noqa: E402
     MATRIX_SINGULARITY, MATRIX_STABLE, MISSING_PICK, NATIVE_PICK, Candidate, PlanOptions, Pools, slot_id,
 )
-from src.endgame.formation import LIST_TAB_CENTERS, SCROLLBAR_SPAN, SCROLLBAR_X, TAB_OWN, TAB_TEMPLATE  # noqa: E402
+from src.endgame.formation import (  # noqa: E402
+    LIST_TAB_CENTERS, MATRIX_MODE_BUTTON, SCROLLBAR_SPAN, SCROLLBAR_X, TAB_OWN, TAB_TEMPLATE,
+)
 from src.task.BaseCombatTask import CharDeadException, NotInCombatException  # noqa: E402
 from src.task.MatrixTask import (  # noqa: E402
     ARENA_MARKER, ARENA_RUNNING, BUFF_CARD_XS, CLOSE_REF, DIALOG_CANCEL_POINT, FAILED_SWITCH, LIST_CONFIRM_POINT,
@@ -336,10 +339,11 @@ class BuffTest(unittest.TestCase):
     TITLES = ('通用强化', '异常效应强化', '基础伤害强化', '谐度破坏强化')  # 12-09 这期
 
     def run_buff(self, choice, selectable, opened=True, filled=True, equipped=None, titles=(), known=(), default=1,
-                 job=None, auto=False, cards=None):
+                 job=None, auto=False, cards=None, modes=None):
         """choice: 配队表里这队单独选的(卡名 / 位置 / None); selectable: 点得上的位置; equipped: 这队本来装着的
         (「已选择」); titles: 这次读到的卡名; known: 上次读到的。点中的看边框(buff_pending)。
-        auto: 全自动分析(job 给这队); cards: 这期存过的卡说明 {卡名: 说明}(None = 没有出分模型)。"""
+        auto: 全自动分析(job 给这队); cards: 这期存过的卡说明 {卡名: 说明}(None = 没有出分模型);
+        modes: 切完模态面板上读到的。"""
         state = {'pending': None, 'page': PAGE_TEAM}
         clicks = []
         self.logs = []
@@ -370,9 +374,10 @@ class BuffTest(unittest.TestCase):
             log_info=self.logs.append, sub=MATRIX_SINGULARITY, buff_choice=lambda job: choice,
             read_buff_titles=lambda: tuple(titles), buff_position=lambda: default,
             auto=auto, learn_cards=lambda titles: None, roster=None, templates_for=lambda order: (),
+            modes_now=dict(modes or {}),
             season=None if cards is None else Season(enemies=(Enemy('怪'),), cards=dict(cards)),
             store=None if cards is None else MatrixStore(path='nul'))
-        bind(task, 'pick_card')
+        bind(task, 'pick_card', 'modes_in_use')
         with mock.patch('src.task.MatrixTask.buff_slot_filled', return_value=filled), \
                 mock.patch('src.task.MatrixTask.buff_pending', side_effect=lambda frame: state['pending']), \
                 mock.patch('src.task.MatrixTask.load_titles', return_value=tuple(known)):
@@ -465,6 +470,21 @@ class BuffTest(unittest.TestCase):
                          [x3, '确认'])
         self.assertIn('这期的卡没读到说明, 按主C的体系选「基础伤害强化」', self.logs)
 
+    def test_buff_follows_the_mode(self):
+        """爱弥斯用哪个模态就带哪张: 爱达千聚爆 → 异常效应, 爱琳莫震谐 → 谐度破坏; 模态没切成的照面板上实际的选。"""
+        x1, x2, x3, x4 = BUFF_CARD_XS
+        denia = MatrixJob(MATRIX_SINGULARITY, 1, team('Aemeath', 'Denia', 'Chisa'))
+        linnai = MatrixJob(MATRIX_SINGULARITY, 1, team('Aemeath', 'Linnai', 'Mornye'))
+        by_mode = '→ 选「异常效应强化」(爱弥斯(聚爆)、达妮娅(聚爆), 先带模态对应的)'
+        for job, modes, cards, position in (
+                (denia, {'Aemeath': '聚爆', 'Denia': '聚爆'}, self.S18, x2), (denia, {}, {}, x2),
+                (linnai, {'Aemeath': '震谐', 'Linnai': '震谐'}, self.S18, x4), (linnai, {}, {}, x4),
+                (linnai, {'Aemeath': '聚爆', 'Linnai': '震谐'}, self.S18, x2), (linnai, {'Aemeath': '聚爆'}, {}, x2)):
+            self.assertEqual(self.run_buff(None, {1, 2, 3, 4}, titles=self.TITLES, job=job, auto=True, cards=cards,
+                                           modes=modes)[1], [position, '确认'], (job.team_label, modes))
+            if job is denia and cards:
+                self.assertTrue(any(log.endswith(by_mode) for log in self.logs), self.logs)
+
     def test_learn_cards(self):
         """每期第一次读卡的说明: 拆得出效果的存进这期(学习文件), 日志写拆成什么; 这次读过的(没读出来的也算)不再读。"""
         boxes = [text('敌人受到伤害最终提升20%，受到共鸣', 0.099, 0.47, width=0.1),
@@ -510,7 +530,7 @@ def model_task(auto, rehearsal=False, sub=MATRIX_SINGULARITY):
     season = Season(enemies=tuple(Enemy(f'怪{index}') for index in range(5)))  # 共鸣者强化还没读过
     store = SimpleNamespace(add=lambda record: reads.append(('add', record)), save=lambda: None)
     task = SimpleNamespace(
-        sub=sub, auto=auto, store=store, season=None, pending=None, start_progress=None,
+        sub=sub, auto=auto, store=store, season=None, pending=None, start_progress=None, fixed_lineups=[ICE],
         config={MatrixTask.CONFIG_RETRY: 4, MatrixTask.CONFIG_REHEARSAL: rehearsal, MatrixTask.CONFIG_RESIST: True},
         CONFIG_RETRY=MatrixTask.CONFIG_RETRY, CONFIG_REHEARSAL=MatrixTask.CONFIG_REHEARSAL,
         CONFIG_RESIST=MatrixTask.CONFIG_RESIST, log_info=lambda message: reads.append(('log', message)),
@@ -530,6 +550,7 @@ class ModelStyleTest(unittest.TestCase):
         task, reads = model_task(auto=False)
         state = MatrixTask.matrix_state(task, TeamInfo(1))
         self.assertEqual(state.progress, Progress(2, 1, 0.5))
+        self.assertIs(state.fixed, task.fixed_lineups)  # 同一个主C换上的标准队, 一次跑的几队共用
         self.assertEqual(task.start_progress, Progress(2, 1, 0.5))  # 打完拿它记这队从哪打起
         self.assertEqual(steps_of(reads), ['season', 'boosts', 'progress'])  # 这期没读过共鸣者强化: 也绕去读一次
         self.assertEqual(MatrixTask.retry_limit(task), 0)  # 不重打
@@ -543,6 +564,27 @@ class ModelStyleTest(unittest.TestCase):
         self.assertIsNotNone(MatrixTask.matrix_state(task, TeamInfo(1)))
         self.assertEqual(steps_of(reads), ['season', 'boosts', 'progress'])
         self.assertEqual(MatrixTask.retry_limit(task), 4)
+
+    def test_records_know_everyones_chains(self):
+        """打完记下全队的命座(限定五星的, 0 链不写); 12-16 以前只记了主C的, 读出学习文件时队友的按现在的补上。"""
+        roster = Roster(owned={'Augusta': {'chain': 2}, 'Iuno': {'chain': 0}, 'ShoreKeeper': {'chain': 2},
+                               'Verina': {'chain': 6}})
+        season = Season(enemies=(Enemy('怪'),))
+        task = bind(SimpleNamespace(season=season, roster=roster, buff_title='通用强化', modes_now={}, fallen=False,
+                                    templates_for=lambda members: ()), 'modes_in_use', 'fight_record')
+        for members, chain, chains in ((('Iuno', 'ShoreKeeper', 'Augusta'), 2, {'Augusta': 2, 'ShoreKeeper': 2}),
+                                       (('Verina', 'Iuno', 'Augusta'), 2, {'Augusta': 2}),
+                                       (('Verina', 'Iuno', 'Zani'), 0, {})):
+            record = task.fight_record(MatrixJob(MATRIX_SINGULARITY, 1, team(*members)),
+                                       MatrixResult(8301, 20000, 1, 2, 5), Progress(1, 0, 1.0))
+            self.assertEqual((record.chain, record.chains, record.points), (chain, chains, 8301))
+
+        old = FightRecord('期', ('Iuno', 'ShoreKeeper', 'Augusta'), Progress(1, 0, 1.0), 8301, chain=1)
+        task, _reads = model_task(auto=True)
+        task.store, task.roster = None, roster
+        with mock.patch.object(MatrixStore, 'load', return_value=MatrixStore(records=[old], path='nul')):
+            MatrixTask.matrix_state(task, TeamInfo(1))
+        self.assertEqual(old.chains, {'Augusta': 1, 'ShoreKeeper': 2})
 
     def test_stable_reads_nothing(self):
         for auto in (False, True):
@@ -646,6 +688,7 @@ class SetupTeamTest(unittest.TestCase):
             read_circles=lambda: (None, None, None), open_list=lambda: True, close_list=lambda: calls.append('esc'),
             confirm_list=lambda: calls.append('确定') or True,
             check_circles=lambda job: (circles_ok, '' if circles_ok else '编队页上是 空 / 空 / 空'),
+            set_modes=lambda job: calls.append(('modes', job.order)) or (True, ''),
             set_buff=lambda job: calls.append(('buff', job.order)) or (True, ''),
             capture=lambda tag: None, preferred=lambda number: (),
             record_label=lambda label, status, reason='', team='': calls.append((label, status, reason)),
@@ -670,7 +713,15 @@ class SetupTeamTest(unittest.TestCase):
         self.assertIs(job.candidate, ELEC)  # 怪抗热熔: 先挑冷凝队, 珂莱塔用光了换导电队
         self.assertEqual(job.number, 4)
         self.assertEqual(self.steps(calls), [('select', ICE.order), 'esc', ('select', ELEC.order), '确定',
-                                             ('buff', ELEC.order)])
+                                             ('modes', ELEC.order), ('buff', ELEC.order)])
+
+    def test_mode_not_set_stops(self):
+        """轴写明的模态切不到: 这队不打, 停下。"""
+        task, calls = self.make([(True, '', False, {})])
+        task.set_modes = lambda job: (False, '心没切到电磁模态')
+        self.assertIsNone(MatrixTask.setup_team(task, 1))
+        self.assertEqual(self.steps(calls)[-1], ('奇点扩张 第 4 队', '失败', '心没切到电磁模态'))
+        self.assertNotIn('buff', [call[0] for call in self.steps(calls)])
 
     def test_team_with_a_record_is_not_fought_again(self):
         """编队页「当前队伍得分」不是 0 = 这一队打过了(结算页点返回回来的), 再点前往是重打: 不编不打。"""
@@ -1563,6 +1614,12 @@ class ImproveSlotTest(unittest.TestCase):
         ok, calls, _ = self.make(9000, [3000], ranking=self.CLOSE, card='通用强化')  # 第二张打差了也不再打
         self.assertEqual(calls[-3:], [('留', 9000), ('定', 9000, 2), '去下一队'])
 
+    def test_compare_after_mode_card(self):
+        """先带的是模态对应的那张、别的估得还高一点: 打得还行就换那张再打一次, 留分高的。"""
+        ok, calls, _ = self.make(9000, [9800], ranking=[('异常效应强化', 1.23), ('通用强化', 1.33)], card='异常效应强化')
+        self.assertEqual(calls[1], ('编', FIRE_LABEL, '通用强化'))
+        self.assertEqual(calls[-2:], [('定', 9800, 2), '去下一队'])
+
     def test_no_card_compare(self):
         far = [('通用强化', 1.25), ('异常效应强化', 1.10)]
         for first, kwargs in ((9000, dict(ranking=far, card='通用强化')),  # 差得多: 不比
@@ -1622,7 +1679,7 @@ class RetryStepsTest(unittest.TestCase):
             return swap, ()
 
         task = SimpleNamespace(fatigue={'Changli': 0, 'Mortefi': 0, 'Verina': 1, 'Carlotta': 1}, roster=None,
-                               excluded=lambda: {'Lucy'}, season=object(), store=object(), config={},
+                               excluded=lambda: {'Lucy'}, season=object(), store=object(), config={}, fixed_lineups=[],
                                sub=MATRIX_SINGULARITY,
                                CONFIG_RESIST=MatrixTask.CONFIG_RESIST, templates_for=lambda members: set(), pools=None,
                                rover_form=None, remaining_teams=lambda index: None, log_info=lambda message: None,
@@ -1715,16 +1772,92 @@ class RetryStepsTest(unittest.TestCase):
     def test_setup_retry_remembers_the_slot_record(self):
         """重打前记下这个位置原来的记录(编队页的当前队伍得分), 结算页拿来核对: 总积分 = 开打前 − 原记录 + 这一局。"""
         def run(panel):
+            steps = []
             task = bind(SimpleNamespace(name='自动矩阵', info_set=lambda *args: None, read_left_panel=lambda: panel,
-                                        check_circles=lambda job: (True, ''), set_buff=lambda job: (True, '')),
+                                        check_circles=lambda job: (True, ''),
+                                        set_modes=lambda job: steps.append('模态') or (True, ''),
+                                        set_buff=lambda job: steps.append('增幅') or (True, '')),
                         'setup_retry')
             slot = self.slot(score=2787)
             self.assertIs(task.setup_retry(slot.best_job, slot), slot.best_job)
+            self.assertEqual(steps, ['模态', '增幅'])  # 原队重打也再核对一遍模态
             return task.total_before, task.slot_record
 
         self.assertEqual(run((16662, 2787)), (16662, 2787))
         self.assertEqual(run((16662, None)), (16662, 2787))  # 读不出用记着的
         self.assertEqual(run((None, 0)), (None, 2787))
+
+
+class MatrixModesTest(unittest.TestCase):
+    """编队页点「前往」左边的 ✦ 切模态: 看到那个白圈才点; 切完记下面板上是哪个, esc 回编队页。"""
+
+    def run_modes(self, order=('Lily', 'Suoming', 'Hsin'), char_modes=None, shown=True, opens=(True,), closes=(True,),
+                  switched=(True, ''), panel=None):
+        calls, opens, closes, now = [], iter(opens), iter(closes), [0.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        task = bind(SimpleNamespace(
+            next_frame=lambda: None, sleep=sleep, capture=lambda tag: calls.append(tag),
+            log_info=lambda message: calls.append(message), ref_box=lambda box: box,
+            click_ref=lambda x, y, after_sleep=0: calls.append((x, y)),
+            wait_ocr=lambda *box, **kwargs: ['标题'] if next(opens) else None,
+            switch_modes=lambda entry, team: calls.append(('切', team)) or switched,
+            read_mode=lambda slot, name: (panel or {}).get((slot, name)), modes_now={'Hsin': '上一队的'},
+            send_key=lambda key, after_sleep=0: calls.append(key),
+            wait_page=lambda check, time_out=0: Page(PAGE_TEAM) if next(closes) else None),
+            'set_modes', 'open_mode_panel', 'modes_not_set', 'modes_in_use')
+        entry = AxisEntry(members=tuple(sorted(order)), source=SOURCE_WORKSHOP, kind=KIND_WHEELCHAIR,
+                          char_modes=dict(char_modes or {}))
+        job = MatrixJob(MATRIX_SINGULARITY, 1, Candidate(entry=entry, order=order))
+        shown = iter(shown) if isinstance(shown, tuple) else itertools.repeat(shown)
+        with mock.patch('src.task.MatrixTask.matrix_mode_button_shown', side_effect=lambda frame: next(shown, False)), \
+                mock.patch('src.task.MatrixTask.time.time', side_effect=lambda: now[0]):
+            result = task.set_modes(job)
+        self.in_use = task.modes_in_use(job)
+        return result, calls
+
+    def test_opens_switches_and_closes(self):
+        order = ('Lily', 'Suoming', 'Hsin')
+        self.assertEqual(self.run_modes(), ((True, ''), [MATRIX_MODE_BUTTON, ('切', order), 'esc']))
+        # 第一下没点开再点一次; esc 没关掉再按一次
+        self.assertEqual(self.run_modes(opens=(False, True), closes=(False, True)),
+                         ((True, ''), [MATRIX_MODE_BUTTON, MATRIX_MODE_BUTTON, ('切', order), 'esc', 'esc']))
+        self.assertEqual(self.run_modes(closes=(False, False))[0], (False, '关不掉共鸣模态切换面板'))
+        self.assertEqual(self.run_modes(switched=(False, '心没切到电磁模态'))[0], (False, '心没切到电磁模态'))
+
+    def test_no_button_no_click(self):
+        """没看到 ✦ 一下都不点(旁边就是「前往」): 按队友定的照现在的打, 轴写明的不打。"""
+        (ok, _reason), calls = self.run_modes(shown=False)
+        self.assertTrue(ok)
+        self.assertEqual(calls, ['unknown_mode_button', '没打开共鸣模态切换面板, 照游戏里现在的模态打'])
+        self.assertEqual(self.run_modes(shown=False, char_modes={'Hsin': '电磁'}),
+                         ((False, '没打开共鸣模态切换面板'), ['unknown_mode_button']))
+
+    def test_panel_open_but_title_unread(self):
+        """其实点开了、标题没认出来: 关掉再往下走, 别带着面板去选增幅。"""
+        result, calls = self.run_modes(shown=(True,), opens=(False,), closes=(False, True))
+        self.assertEqual(result, (True, ''))
+        self.assertEqual(calls, [MATRIX_MODE_BUTTON, 'unknown_mode_button',
+                                 '没打开共鸣模态切换面板, 照游戏里现在的模态打', 'esc'])
+
+    def test_nothing_to_switch(self):
+        self.assertEqual(self.run_modes(order=('Sanhua', 'Suoming', 'Verina')), ((True, ''), []))
+        self.assertEqual(self.in_use, {})  # 上一队的不留着
+
+    def test_keeps_what_the_panel_shows(self):
+        """选增幅看面板上实际是哪个: 按队友该用震谐、没切成还是聚爆的按聚爆; 没读出来的按打算用的;
+        队友定不下来的也打开看一眼(不切)。"""
+        order = ('Aemeath', 'Linnai', 'Mornye')
+        self.run_modes(order=order, panel={(0, 'Aemeath'): '聚爆', (1, 'Linnai'): '震谐'})
+        self.assertEqual(self.in_use, {'Aemeath': '聚爆', 'Linnai': '震谐'})
+        self.run_modes(order=order)
+        self.assertEqual(self.in_use, {'Aemeath': '震谐', 'Linnai': '震谐'})
+        order = ('Aemeath', 'Brant', 'Calcharo')
+        self.assertEqual(self.run_modes(order=order, panel={(0, 'Aemeath'): '聚爆'}),
+                         ((True, ''), [MATRIX_MODE_BUTTON, ('切', order), 'esc']))
+        self.assertEqual(self.in_use, {'Aemeath': '聚爆'})
 
 
 class ResultCheckTest(unittest.TestCase):

@@ -1908,11 +1908,11 @@ class EndgameTab(CustomTab):
         cell = QTableWidgetItem('')
         cell.setIcon(team_icon(item.order, entry.rover_form, ratio))
         cell.setData(VALUE_ROLE, team_value(entry.members, entry.rover_form))
-        tip = [team_zh(item.order, entry.rover_form, entry.char_modes), f'{axis_text(entry)} · {kind_text(entry)}']
+        tip = [team_zh(item.order, entry.rover_form, entry.play_modes), f'{axis_text(entry)} · {kind_text(entry)}']
         suggested = self.suggested.get(item.key)
         if suggested is not None and not same_team(suggested.entry, entry.members, entry.rover_form):
             own = suggested.entry
-            tip.append(f'不算手选的话程序排: {team_zh(suggested.order, own.rover_form, own.char_modes)}')
+            tip.append(f'不算手选的话程序排: {team_zh(suggested.order, own.rover_form, own.play_modes)}')
         cell.setToolTip('\n'.join(tip))
         return cell
 
@@ -1923,7 +1923,7 @@ class EndgameTab(CustomTab):
         if isinstance(item, TeamPick):
             entry = item.entry
             combo.addItem(team_icon(item.order, entry.rover_form, ratio, TEAM_CELL_HEAD),
-                          team_zh(item.order, entry.rover_form, entry.char_modes))
+                          team_zh(item.order, entry.rover_form, entry.play_modes))
             combo.setToolTip(self._chain_tip(item.order, entry.rover_form) + '\n点开换人')
         else:
             combo.addItem('挑人')
@@ -2003,7 +2003,7 @@ class EndgameTab(CustomTab):
             detail = axis_text(entry) + (f'  · 共 {axes} 份轴' if axes > 1 else '')
             rows.append(TeamChoice(value=team_value(members, form), order=best.order, rover_form=form,
                                    units=frozenset(member_unit(name, form) for name in members),
-                                   title=f'{team_zh(best.order, form, entry.char_modes)}  {self._chains(best.order, form)}',
+                                   title=f'{team_zh(best.order, form, entry.play_modes)}  {self._chains(best.order, form)}',
                                    detail=detail, tag=entry.kind_label, tip=self._choice_tip(best)))
         self._team_rows = (plan, rows)
         return rows
@@ -2027,7 +2027,7 @@ class EndgameTab(CustomTab):
     def _pick_choice(self, candidate):
         entry = candidate.entry
         form = entry.rover_form
-        team = team_zh(candidate.order, form, entry.char_modes)
+        team = team_zh(candidate.order, form, entry.play_modes)
         chains = self._chains(candidate.order, form)
         if entry.runs_custom_code:
             byline = ' '.join(part for part in (entry.author, entry.version) if part)
@@ -2101,7 +2101,7 @@ class EndgameTab(CustomTab):
         else:
             index = 0
         combo.setCurrentIndex(index)
-        combo.setToolTip('这队选哪张增幅回路; 默认 = 「自动矩阵」里设的第几个')
+        combo.setToolTip('这队选哪张增幅回路; 默认: 全自动分析按模态和伤害构成挑, 按配队表用「自动矩阵」里设的第几个')
         combo.currentIndexChanged.connect(lambda _index: self._on_buff_changed(key, combo.currentData()))
         return combo
 

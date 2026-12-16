@@ -102,7 +102,7 @@ class FloorJob:
 
     @property
     def team_label(self):
-        return team_zh(self.order, self.pick.entry.rover_form, self.pick.entry.char_modes)
+        return team_zh(self.order, self.pick.entry.rover_form, self.pick.entry.play_modes)
 
 
 def floor_jobs(plan, towers=TOWER_ORDER):

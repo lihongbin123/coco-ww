@@ -35,8 +35,12 @@
 重打不多扣疲劳: 只算留下的那次。规矩见 matrix_run.next_try。
 增幅回路(12-15 用户要的, 全自动分析没单独选卡的队): 每期第一次打开增幅回路页读四张卡的说明, 拆成效果
 (matrix_cards), 按这队的伤害构成(damage_profile 的角色标签)算每张卡让这队伤害乘多少, 选最大的, 日志里写排名;
+队里有双模态的人先带模态对应的那张(爱弥斯聚爆 → 异常效应, 震谐 → 谐度破坏; matrix_model.prefer_mode_card);
 最好的两张估得差不多(差不到 4%)、这队这期没带第二张打过, 就在这个位置换第二张再打一次(不多扣疲劳), 留分高的,
 出分模型记下带哪张卡打了多少, 以后照它修正。
+共鸣模态(12-16 用户要的): 队里有双模态的人(心、爱弥斯、洛瑟菈、达妮娅、琳奈)时, 编好队点「前往」左边的 ✦ 切到这支队
+该用的模态(set_modes)。用哪个: 轴的说明写了的照写的, 没写的按队友定(characters.MODE_RULES); 挑队(体系对不对得上怪)、
+选增幅也按这个模态算(选增幅看面板上实际是哪个: 没切成、定不下来时和打算用的不一样)。
 """
 import os
 import re
@@ -47,14 +51,15 @@ import cv2
 
 from ok import Logger, TaskDisabledException
 from src.endgame.axis_catalog import MODE_MATRIX, build_catalog
-from src.endgame.characters import ROVER, all_characters, char_info, match_member, member_zh
+from src.endgame.characters import DUAL_MODES, ROVER, all_characters, char_info, match_member, member_zh
 from src.endgame.damage_profile import missing_profiles, team_damage
 from src.endgame.formation import (
-    BUFF_SLOT_BOX, LEARNED_FOLDER, LIST_TAB_CENTERS, REF_WIDTH, SCROLLBAR_END_SLACK, SCROLLBAR_SPAN, SCROLLBAR_X,
-    TAB_OWN, TAB_TEMPLATE, TEAM_CIRCLES, UNKNOWN_MEMBER, HeadLibrary, buff_pending, buff_slot_filled,
-    card_click_point, card_crop, card_element, card_exhausted, fatigue_box, fatigue_mask_image, fatigue_ocr_image,
-    find_card, is_selected_card, level_box, list_scrollbar, list_tab, parse_fatigue, parse_level,
-    read_team_circles, scan_cards, scrollbar_page_down, selected_cards, unknown_cards,
+    BUFF_SLOT_BOX, LEARNED_FOLDER, LIST_TAB_CENTERS, MATRIX_MODE_BUTTON, MODE_TITLE_BOX, REF_WIDTH,
+    SCROLLBAR_END_SLACK, SCROLLBAR_SPAN, SCROLLBAR_X, TAB_OWN, TAB_TEMPLATE, TEAM_CIRCLES, UNKNOWN_MEMBER, HeadLibrary,
+    buff_pending, buff_slot_filled, card_click_point, card_crop, card_element, card_exhausted, fatigue_box,
+    fatigue_mask_image, fatigue_ocr_image, find_card, is_selected_card, level_box, list_scrollbar, list_tab,
+    matrix_mode_button_shown, parse_fatigue, parse_level, read_team_circles, scan_cards, scrollbar_page_down,
+    selected_cards, unknown_cards,
 )
 from src.endgame.last_runs import save_last_run
 from src.endgame.matrix_run import (
@@ -72,19 +77,19 @@ from src.endgame.matrix_buffs import (
 from src.endgame.matrix_cards import close_second, describe_ranking, parse_card
 from src.endgame.matrix_model import (
     FightRecord, MatrixState, MatrixStore, Progress, advance, card_for, find_enemy, lead_of, misread, parse_boost,
-    parse_enemy, parse_strip, profile_key, team_systems,
+    parse_enemy, parse_strip, profile_key, recorded_chains, team_systems,
 )
 from src.endgame.matrix_model import fight as simulate_fight
 from src.endgame.planner import (
-    MATRIX_LABELS, MATRIX_SINGULARITY, MATRIX_STABLE, candidate_pools, counted_chain, matrix_team_counts, plan_matrix,
+    MATRIX_LABELS, MATRIX_SINGULARITY, MATRIX_STABLE, candidate_pools, matrix_team_counts, plan_matrix,
 )
 from src.endgame.roster import load_roster
 from src.endgame.settings import is_auto, load_settings, matrix_stable, mode_style, plan_options, style_label
 from src.endgame.team_code import build_overrides, ensure_local_copy, note_program_f_press, use_team_code
 from src.task.BaseCombatTask import BaseCombatTask, CharDeadException, NotInCombatException, TeamChangedException
 from src.task.TowerTask import (
-    BOOK_LIST_BOX, BOOK_PANEL_BOX, CONFIRM_TEXT, EXIT_TEXT, GO_TEXT, LIST_MAX_PAGES, PAUSE_MENU_BOX, PROBE_MAX,
-    TowerTask, _join,
+    BOOK_LIST_BOX, BOOK_PANEL_BOX, CONFIRM_TEXT, EXIT_TEXT, GO_TEXT, LIST_MAX_PAGES, MODE_TITLE_TEXT, PAUSE_MENU_BOX,
+    PROBE_MAX, TowerTask, _join,
 )
 from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.task_icons import task_icon
@@ -154,6 +159,7 @@ CANCEL_TEXT = re.compile(r'^\s*取消\s*$')
 DESTRUCTIVE_TEXT = re.compile(r'重新挑战|重新挑戰|重置|清空|清除')  # 确认框里写着这些的一律取消
 
 LIST_SETTLE = 0.6  # 点了滚动条等列表停稳
+MODE_BUTTON_WAIT = 3.0  # 回到编队页等「前往」左边的 ✦ 出来多久
 RESULT_READ_INTERVAL = 0.3  # 结算页每隔这么久读一次, 当前总积分连续两次一样才算数(有往上滚的动画)
 RESULT_SETTLE_TIME = 2.0  # 最多等它停这么久
 PRE_FIGHT_WAIT = 5.0  # 走到开战标记以后等几秒再按 F: 有的角色进战斗前要等几秒才有 BUFF(12-15 用户要的)
@@ -214,6 +220,10 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
     wheel_at = TowerTask.wheel_at
     dismiss_arena_details = TowerTask.dismiss_arena_details
     find_start_marker = TowerTask.find_start_marker
+    switch_modes = TowerTask.switch_modes
+    switch_mode = TowerTask.switch_mode
+    read_mode = TowerTask.read_mode
+    modes_not_set = TowerTask.modes_not_set
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -279,12 +289,14 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
         打完还没记的上一队(下一队编队页读到进度再记)、上一队结算页读到的现在打到第几只、这队选的增幅卡名。"""
         self.store = None
         self.season = None
+        self.fixed_lineups = []  # 同一个主C换上的标准队(matrix_run.compare_lineups 记的), 后面几队接着照它排
         self.enemy_text = ''
         self.start_progress = None
         self.pending = None
         self.next_index = None
         self.buff_title = ''
         self.card_ranking = []  # 这队选卡时按伤害构成排的 [(卡名, 倍数)]; 卡是配队表里选的、没读到说明的是 []
+        self.modes_now = {}  # 这队双模态的人在面板上实际是哪个模态 {类名: 模态}(没读出来的不在里面)
         self.cards_read = set()  # 这次已经读过说明的卡名(没读出来的也不再读)
         self.total_before = None  # 这队开打前编队页的总积分(结算页被按过去时拿来算得分, 核对结算页的队伍得分)
         self.slot_record = 0  # 这个位置开打前的记录(编队页的当前队伍得分; 没打过是 0, 重打是原记录)
@@ -622,6 +634,7 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
         try:
             if self.store is None:
                 self.store = MatrixStore.load()
+                self.store.fill_chains(self.roster)
             if self.season is None:
                 self.season = self.read_season()
                 if self.season is not None and self.season.boosts is None:
@@ -643,7 +656,7 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
             self.log_info(f'没读出现在打到第几轮、哪只、剩多少血, {fallback}')
             return None
         return MatrixState(self.season, progress, self.store, resist=bool(self.config.get(self.CONFIG_RESIST, True)),
-                           templates=self.templates_for)
+                           templates=self.templates_for, fixed=self.fixed_lineups)
 
     def read_season(self):
         """点编队页左下 5 个怪头像, 一只只读名字、抗性、推荐特性(只是换着看, 不改什么), 读完点回现在打的那只。
@@ -793,12 +806,13 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
             return None
         entry = job.entry
         lead = lead_of(job.order, self.roster, entry.rover_form)
-        chain = counted_chain(lead, self.roster, entry.rover_form) if lead is not None and self.roster else 0
+        chains = recorded_chains(job.order, self.roster, entry.rover_form)
         return FightRecord(
             season=self.season.key, members=tuple(job.order), start=start,
-            points=float(result.team_score), rover_form=entry.rover_form, modes=dict(entry.char_modes or {}),
-            templates=tuple(sorted(self.templates_for(job.order))), kind=entry.kind, chain=chain,
-            buff=self.buff_title, total=float(result.total or 0), time=time.time(), fallen=bool(self.fallen))
+            points=float(result.team_score), rover_form=entry.rover_form, modes=self.modes_in_use(job),
+            templates=tuple(sorted(self.templates_for(job.order))), kind=entry.kind, chain=(chains or {}).get(lead, 0),
+            chains=chains, buff=self.buff_title, total=float(result.total or 0), time=time.time(),
+            fallen=bool(self.fallen))
 
     def store_record(self, record):
         """没留下的那一局(或被新记录换下来的原记录)直接记进学习文件: 只有开打进度和得分, 没有结束进度。"""
@@ -838,7 +852,8 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
         return read_team_circles(self.next_frame(), names, self.heads)
 
     def setup_team(self, index):
-        """在编队页: 读队号和怪的抗性 → 挑队 → 在角色编队页换人 → 核对圆圈 → 选增幅。返回 MatrixJob; 不行返回 None(已记)。"""
+        """在编队页: 读队号和怪的抗性 → 挑队 → 在角色编队页换人 → 核对圆圈 → 切模态 → 选增幅。
+        返回 MatrixJob; 不行返回 None(已记)。"""
         if self.read_page().kind != PAGE_TEAM:
             self.capture('unknown_not_team_page')
             self.record_label(f'第 {index} 队', '失败', '不在编队页')
@@ -903,7 +918,9 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
             self.capture(f'{number}_team_failed')
             self.record_label(label, '失败', reason or '编不好队')
             return None
-        ok, reason = self.set_buff(job)
+        ok, reason = self.set_modes(job)
+        if ok:
+            ok, reason = self.set_buff(job)
         self.capture(f'{number}_team')
         if not ok:
             self.record(job, '失败', reason)
@@ -1177,6 +1194,46 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
                            for got in circles)
         return False, f'编队页上是 {shown}'
 
+    def set_modes(self, job):
+        """编队页: 双模态的人切到这支队用的模态(switch_modes, 和深塔一个面板), 记下面板上最后是哪个(选增幅看它)。
+        返回 (成没成, 原因)。"""
+        entry = job.entry
+        self.modes_now = {}
+        dual = [(slot, name) for slot, name in enumerate(job.order) if name in DUAL_MODES]
+        if not dual:
+            return True, ''
+        if self.open_mode_panel():
+            ok, reason = self.switch_modes(entry, job.order)
+            found = {name: self.read_mode(slot, name) for slot, name in dual}
+            self.modes_now = {name: mode for name, mode in found.items() if mode}
+            self.send_key('esc', after_sleep=1.0)
+        else:
+            ok, reason = self.modes_not_set(entry, job.order, '没打开共鸣模态切换面板')
+        if self.wait_page(lambda page: page.kind == PAGE_TEAM, time_out=3) is None:
+            self.send_key('esc', after_sleep=1.0)  # 没关掉, 或者其实开着、标题没认出来
+            if self.wait_page(lambda page: page.kind == PAGE_TEAM, time_out=3) is None:
+                return False, '关不掉共鸣模态切换面板'
+        return ok, reason
+
+    def modes_in_use(self, job):
+        """这队双模态的人用的模态 {类名: 模态}: 面板上读到的为准, 没读到的按打算用的(play_modes)。"""
+        return {**job.entry.play_modes, **self.modes_now}
+
+    def open_mode_panel(self):
+        """点「前往」左边的 ✦ 打开「共鸣模态临时切换」。✦ 和「前往」挨着: 看到那个白圈才点。"""
+        for _ in range(2):
+            deadline = time.time() + MODE_BUTTON_WAIT
+            while not matrix_mode_button_shown(self.next_frame()):
+                if time.time() >= deadline:
+                    self.capture('unknown_mode_button')
+                    return False
+                self.sleep(0.3)
+            self.click_ref(*MATRIX_MODE_BUTTON, after_sleep=1.0)
+            if self.wait_ocr(*self.ref_box(MODE_TITLE_BOX), match=MODE_TITLE_TEXT, time_out=4, name='matrix_mode_title'):
+                return True
+        self.capture('unknown_mode_panel')
+        return False
+
     def buff_choice(self, job):
         """配队表里给这队单独选的增幅回路(卡名 / 位置 1~4); None = 用默认的第几个。"""
         return stored_choice(self.settings, self.sub, job.candidate.members, job.entry.rover_form)
@@ -1222,25 +1279,28 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
                 logger.warning(f'matrix cards: save failed: {e}')
 
     def pick_card(self, job, titles):
-        """全自动分析、配队表里没单独选卡的队: 按伤害构成算这期每张卡让这队伤害乘多少(加上学到的修正), 挑最大的;
+        """全自动分析、配队表里没单独选卡的队: 按伤害构成算这期每张卡让这队伤害乘多少(加上学到的修正), 挑最大的,
+        有双模态的人先带模态对应的那张(matrix_model.prefer_mode_card);
         这期的卡没读到说明就按主C的体系挑(matrix_model.card_for)。返回卡名, 挑不出 None(用默认第几个)。"""
         entry = job.entry
         members = tuple(job.order)
+        modes = self.modes_in_use(job)
         cards = self.season.card_list(titles) if self.season is not None else []
         if cards and self.store is not None:
             templates = tuple(sorted(self.templates_for(members)))
-            ranking = self.store.card_ranking(members, entry.rover_form, entry.char_modes, cards, self.roster,
-                                              templates)
+            ranking = self.store.card_ranking(members, entry.rover_form, modes, cards, self.roster, templates)
             if ranking:
                 self.card_ranking = ranking
-                team = team_damage(members, entry.rover_form, entry.char_modes,
-                                   lead_of(members, self.roster, entry.rover_form))
+                team = team_damage(members, entry.rover_form, modes, lead_of(members, self.roster, entry.rover_form))
                 missing = missing_profiles(members, entry.rover_form)
+                shown = sorted(ranking, key=lambda pair: -pair[1])
+                by_mode = '、'.join(member_zh(name, modes=modes) for name in members if name in modes)
                 self.log_info(f'按伤害构成选增幅: 这队 {team.describe()}'
                               + (f'(没有标签按定位估: {"、".join(member_zh(name) for name in missing)})' if missing else '')
-                              + f'; {describe_ranking(ranking)} → 选「{ranking[0][0]}」')
+                              + f'; {describe_ranking(shown)} → 选「{ranking[0][0]}」'
+                              + ('' if shown[0] == ranking[0] else f'({by_mode}, 先带模态对应的)'))
                 return ranking[0][0]
-        picked = card_for(team_systems(members, entry.rover_form, entry.char_modes), titles, general=False)
+        picked = card_for(team_systems(members, entry.rover_form, modes), titles, general=False)
         if picked is None:
             return None
         self.log_info(f'这期的卡没读到说明, 按主C的体系选「{picked[1]}」')
@@ -1776,7 +1836,7 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
         entry = job.entry
         members = tuple(job.order)
         try:
-            profile = self.store.profile(members, self.roster, entry.rover_form, entry.char_modes, entry.kind,
+            profile = self.store.profile(members, self.roster, entry.rover_form, entry.play_modes, entry.kind,
                                          tuple(self.templates_for(members)), None, self.season.boosts,
                                          self.season.card_list(), card or job.card or None)
             return simulate_fight(profile.strength, profile, start, self.season,
@@ -1855,7 +1915,7 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
         if step == RETRY_SAME:
             return said + ' → 打差了, 同一队重打'
         if step == RETRY_CARD:
-            return said + f' → 估的增幅回路「{slot.card}」和「{target.card}」差不多, 同一队换「{target.card}」再打一次比比'
+            return said + f' → 增幅回路「{target.card}」估得不比「{slot.card}」差多少, 同一队换它再打一次比比'
         return said + f' → 换 {target.team_label} 在这个位置打' + (f'(估 {expected:.0f})' if expected else '')
 
     def card_retry(self, slot, extra):
@@ -1888,7 +1948,8 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
                 lead = lead_of(tried.order, self.roster, tried.entry.rover_form)
                 banned.update([lead] if lead else tried.order)
             state = MatrixState(self.season, slot.start, self.store,
-                                resist=bool(self.config.get(self.CONFIG_RESIST, True)), templates=self.templates_for)
+                                resist=bool(self.config.get(self.CONFIG_RESIST, True)), templates=self.templates_for,
+                                fixed=list(self.fixed_lineups))
             resisted = slot.info.resisted if slot.info is not None else ()
             try:
                 job, _notes = choose_team(self.sub, slot.number, self.pools, view, resisted, banned, self.rover_form,
@@ -1967,7 +2028,7 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
         return self.wait_page(lambda page: page.kind == PAGE_TEAM, time_out=10) is not None
 
     def setup_retry(self, job, slot):
-        """在这个位置的编队页上编 job 这队(圆圈已经是这队就不动)、选增幅。返回 job; 编不上 None(已记日志)。"""
+        """在这个位置的编队页上编 job 这队(圆圈已经是这队就不动)、切模态、选增幅。返回 job; 编不上 None(已记日志)。"""
         self.info_set(self.name, f'{slot.label} 重打')
         self.start_progress = slot.start
         self.total_before, current = self.read_left_panel()
@@ -1986,6 +2047,8 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
                     self.close_list()
                 if ok:
                     ok, reason = self.check_circles(job)
+        if ok:
+            ok, reason = self.set_modes(job)
         if ok:
             ok, reason = self.set_buff(job)
         if not ok:

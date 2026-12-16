@@ -27,16 +27,19 @@
 怪抗某个属性时, 能避开就避开主C是这个属性的队。
 奇点扩张读到了这期 5 只怪和现在的进度时(MatrixTask 每队编队前读), 自动挑的队改按出分模型排先后(matrix_model):
 估每队能打到哪几只怪, 大体还是弱的先上, 在附近换位置让属性、体系对得上的队碰上对的怪; 每打完一队记下来学。
+同一个主C有几支标准队能上(爱弥斯: 爱琳莫、爱达千)的, 每支各排一遍, 整轮估分明显高的那支上(compare_lineups)。
 抗性不按期写死: 每队编队前读编队页右上怪名那块(12-09 实机读到「Lv.120 飞廉之猩气动抗性」), 每期每只怪都照读到的;
 没写「X抗性」的(比如每轮最后的宝箱怪)当不抗, 直接按分数挑; 读不出也当不抗(日志 matrix team page 里有原文)。
 自己的等级低于设定的人: 默认上场时从「模板角色」里选; 设成不上场就当列表里没有他。用户另外点名的人也从模板里选。
 """
 import re
-from dataclasses import dataclass, replace
+import time
+from collections import Counter
+from dataclasses import dataclass, field, replace
 
 from src.endgame.axis_catalog import MODE_MATRIX
-from src.endgame.characters import ELEMENT_ZH, ROVER, match_member, team_zh
-from src.endgame.matrix_model import order_candidates
+from src.endgame.characters import ELEMENT_ZH, ROVER, match_member, member_zh, team_zh
+from src.endgame.matrix_model import estimate_total, lead_of, order_candidates
 from src.endgame.planner import (
     MATRIX_LABELS, MATRIX_SINGULARITY, MATRIX_STABLE, MISSING_PICK, NATIVE_PICK, auto_teams, fill_teams, matrix_order,
     slot_id, team_element,
@@ -452,7 +455,7 @@ class MatrixJob:
 
     @property
     def team_label(self):
-        return team_zh(self.order, self.entry.rover_form, self.entry.char_modes)
+        return team_zh(self.order, self.entry.rover_form, self.entry.play_modes)
 
 
 def can_field(candidate, fatigue, banned=(), rover_form=None):
@@ -502,6 +505,130 @@ def fill_now(pools, fatigue, banned=(), rover_form=None):
     return fill_teams(field_capacity(pools, fatigue, banned), pools.roster, MODE_MATRIX, options, 1, rover_form)
 
 
+SWAP_GAIN = 0.02  # 同一个主C换另一支标准队: 整轮估分高到这么多才换(模型不准, 差不多的照配队的评分)
+SWAP_SECONDS = 4.0  # 各排一遍最多算这么久: 一般一秒多, 全角色的账号三秒多
+
+
+def _plan_with(fixed, pools, fatigue, banned, rover_form, remaining):
+    """定死这几队, 剩下的人照 planned_now 排 -> 排上的队(带定死的); 定死的几队自己就凑不齐人 None。"""
+    left = dict(fatigue)
+    for candidate in fixed:
+        for name in candidate.members:
+            left[name] = left.get(name, 1) - 1
+            if left[name] < 0:
+                return None
+    if remaining is not None:
+        remaining -= len(fixed)
+        if remaining < 0:
+            return None
+    planned, _rest = planned_now(pools, left, banned, rover_form, remaining)
+    return matrix_order(fixed + planned)
+
+
+def _team_label(candidate):
+    return team_zh(candidate.order or candidate.members, candidate.entry.rover_form)
+
+
+def _team_with(name, teams):
+    return next((team for team in teams if name in team.members), None)
+
+
+@dataclass
+class LineupCheck:
+    """compare_lineups 的结果: 原来排的几队(before: 照配队评分的, 前面换过的照换过的)、比完定下来的几队(after)和各自的
+    整轮估分; rivals = 比过的主C没上的标准队 {主C: {队名: 定死它整轮估多少}}。"""
+    before: list
+    after: list
+    before_total: float = 0.0
+    after_total: float = 0.0
+    rivals: dict = field(default_factory=dict)
+
+    def notes(self, first, roster=None):
+        """写进日志的: 换了哪几支; 现在要上的这队(first)的主C还有别的标准队的话, 写上换成它们整轮估高还是低。"""
+        notes, moves = [], []
+        for lead in self.rivals:
+            old, new = _team_with(lead, self.before), _team_with(lead, self.after)
+            names = [_team_label(team) if team is not None else f'{member_zh(lead)}没排上' for team in (old, new)]
+            if new is not None and names[0] != names[1]:
+                moves.append(' → '.join(names))
+        if moves and self.before_total:
+            notes.append(f'同一个主C的几支标准队各排一遍, 换一套整轮估高 {self.after_total / self.before_total - 1:.1%}: '
+                         + ', '.join(moves))
+        lead = lead_of(first.members, roster, first.entry.rover_form)
+        rivals = {label: total / self.after_total - 1 for label, total in self.rivals.get(lead, {}).items()
+                  if label != _team_label(first)} if self.after_total else {}
+        if rivals:
+            notes.append(f'{member_zh(lead)}换成别的标准队, 整轮估分: ' + ', '.join(
+                f'{label} {gain:+.1%}' for label, gain in sorted(rivals.items(), key=lambda item: -item[1]))
+                + (f'(高不到 {SWAP_GAIN:.0%} 不换)' if max(rivals.values()) > 0 else ''))
+        return tuple(notes)
+
+
+def compare_lineups(planned, pools, fatigue, banned, rover_form, remaining, state):
+    """同一个主C有几支标准队能上(爱弥斯: 爱琳莫、爱达千)时, 没排上的那支也定死它排一遍(别人跟着重排), 用出分模型估整轮
+    总分, 比现在排的高 SWAP_GAIN 以上就换(用户 12-16 定的: 配队评分里这几支只差几分, 看不出这期的怪、增幅、强化偏哪支)。
+    一次换最值的一支, 换完接着看别的主C; 换上的记在 state.fixed, 后面几队接着照它排, 除非别的又高出这么多(不然每队
+    照评分重排, 差一点点就悄悄换回去了)。定了还打几队的只看排上了的主C(没排上的是命座低, 不算)。返回 LineupCheck。"""
+    def lead(team):
+        return lead_of(team.members, pools.roster, team.entry.rover_form)
+
+    def plan_with(teams):
+        return _plan_with(teams, pools, fatigue, banned, rover_form, remaining)
+
+    groups, used = {}, {name for candidate in planned for name in candidate.members}
+    for candidate in pools.ranked if pools.roster is not None else ():
+        if candidate.standard and can_field(candidate, fatigue, banned, rover_form):
+            name = lead(candidate)
+            if name is not None and (remaining is None or name in used):
+                groups.setdefault(name, []).append(candidate)
+    trials = [(name, candidate) for name, group in groups.items() if len(group) > 1 for candidate in group]
+    trials.sort(key=lambda trial: -trial[1].core_chain)  # 时间不够时先比命座高的主C
+    state.fixed[:] = fixed = [team for team in state.fixed if can_field(team, fatigue, banned, rover_form)]
+    check = LineupCheck(planned, planned, rivals={name: {} for name, _candidate in trials})
+    if not trials and not fixed:
+        return check
+    profiles, totals = {}, {}
+
+    def estimate(teams):
+        key = frozenset(Counter((team.members, team.entry.rover_form, team.entry.kind) for team in teams).items())
+        if key not in totals:  # 换这支那支常常排出同一套
+            totals[key] = estimate_total(teams, state, pools.roster, profiles)
+        return totals[key]
+
+    deadline = time.monotonic() + SWAP_SECONDS
+    kept = plan_with(fixed) if fixed else None
+    if kept is None:  # 没换过, 或者换上的那几支凑不齐人了
+        fixed = []
+    else:
+        check.before = check.after = kept
+    check.before_total = check.after_total = estimate(check.before)
+    if estimate(planned) >= check.before_total * (1 + SWAP_GAIN) > 0:  # 照评分排的反而高得多: 前面换的不要了
+        fixed, check.after, check.after_total = [], planned, estimate(planned)
+    while trials:
+        chosen, results = {id(team) for team in check.after}, []
+        for name, candidate in trials:
+            if time.monotonic() >= deadline:
+                break
+            if id(candidate) in chosen:
+                continue
+            others = [team for team in fixed if lead(team) != name]
+            teams = plan_with(others + [candidate])
+            if teams is not None:
+                total = check.rivals[name][_team_label(candidate)] = estimate(teams)
+                results.append((total, name, others + [candidate], teams))
+        if not results:
+            break
+        total, winner, new_fixed, teams = max(results, key=lambda result: result[0])
+        if total <= 0 or total < check.after_total * (1 + SWAP_GAIN):
+            break
+        # 接着比的: 这次就比现在高的, 和现在排着、这次可能被挤下去的
+        better = chosen | {id(rival[-1]) for value, _name, rival, _teams in results if value > check.after_total}
+        trials = [(name, candidate) for name, candidate in trials if name != winner and id(candidate) in better]
+        fixed, check.after, check.after_total = new_fixed, teams, total
+    state.fixed[:] = fixed
+    return check
+
+
 def _avoid(candidates, resisted):
     """按顺序挑第一支主C不是被抗属性的; 都被抗返回 None。"""
     return next((candidate for candidate in candidates
@@ -515,7 +642,7 @@ def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=
     remaining: 算上这队还要打几队(定了队数、「最多打几队」时), 只在最强的这么多支里按出场顺序挑; None = 打到疲劳用完。
     出场顺序: 奇点扩张命座低的先上, 稳态协议强的先上。
     state: matrix_model.MatrixState(读到了这期的 5 只怪和现在的进度): 奇点扩张自动挑的队按出分模型排先后
-    (看后面几只怪的抗性、推荐体系, 见 matrix_model), 不再只看眼前这只怪的抗性。
+    (看后面几只怪的抗性、推荐体系, 见 matrix_model), 不再只看眼前这只怪的抗性; 同一个主C有几支标准队的也按它定用哪支。
     返回 (MatrixJob 或 None, 说明)。"""
     notes = []
     slot = slot_id((MODE_MATRIX, sub, number))
@@ -541,7 +668,9 @@ def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=
         return None, tuple(notes)
     if state is not None and sub == MATRIX_SINGULARITY and planned and usable is groups[-1]:
         try:
-            ordered, model_notes = order_candidates(planned, state, pools.roster)
+            check = compare_lineups(planned, pools, fatigue, banned, rover_form, remaining, state)
+            ordered, model_notes = order_candidates(check.after, state, pools.roster)
+            model_notes += check.notes(ordered[0], pools.roster)
         except Exception as e:  # noqa: BLE001 模型出错不能耽误打本: 照原来的规矩挑
             notes.append(f'出分模型出错({e}), 照命座低的先上挑')
         else:

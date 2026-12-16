@@ -22,7 +22,9 @@ import numpy as np  # noqa: E402
 from src.char.BaseChar import Elements  # noqa: E402
 from src.endgame.axis_catalog import KIND_WHEELCHAIR, MODE_MATRIX, MODE_TOWER, SOURCE_WORKSHOP, AxisEntry  # noqa: E402
 from src.endgame.characters import ROVER, char_info  # noqa: E402
-from src.endgame.formation import Recognized, list_scrollbar, scrollbar_page_down  # noqa: E402
+from src.endgame.formation import (  # noqa: E402
+    MODE_BUTTON, Recognized, list_scrollbar, mode_icon_point, mode_label_box, scrollbar_page_down,
+)
 from src.endgame.planner import (  # noqa: E402
     COPY_NONE, COPY_TO_2, TOWER_LEFT, TOWER_MIDDLE, TOWER_RIGHT, Candidate, CopiedRow, EmptySlot, ModePlan, TeamPick,
 )
@@ -160,7 +162,7 @@ class FloorJobsTest(unittest.TestCase):
             pick(TOWER_MIDDLE, 3, ('Douling', 'Hsin', 'Rover'), order=('Hsin', 'Douling', 'Rover'),
                  rover_form=Elements.ELECTRIC)]))
         self.assertEqual(job_list[0].order, ('Hsin', 'Douling', 'Rover'))
-        self.assertEqual(job_list[0].team_label, '心/卜灵/雷主')
+        self.assertEqual(job_list[0].team_label, '心(电磁)/卜灵/雷主')  # 说明没写模态: 按队友定
 
 
 class SettingsTest(unittest.TestCase):
@@ -498,6 +500,118 @@ class FakeFormation:
             'src.task.TowerTask', unknown_cards=self.unknown, read_preview=self.preview, is_selected_card=self.selected,
             card_crop=lambda frame, card, layout=None: f'{frame}:{card.card_left:.0f}',
             list_signature=lambda frame, layout=None: frame, same_list=lambda before, after: before == after)
+
+
+class FakeModePanel:
+    """「共鸣模态临时切换」面板(12-16 实机): 卡上写着现在的模态, 点左右哪个图标都是换成另一个。"""
+    ref_box = TowerTask.ref_box
+    set_modes = TowerTask.set_modes
+    switch_modes = TowerTask.switch_modes
+    switch_mode = TowerTask.switch_mode
+    read_mode = TowerTask.read_mode
+    modes_not_set = TowerTask.modes_not_set
+
+    def __init__(self, shown, opens=True, unread=(), stuck=False, pages=()):
+        self.shown = dict(shown)  # 号位 -> [另一个, 现在的]
+        self.opens, self.stuck = opens, stuck
+        self.unread = list(unread)  # 第几次读字读不出来
+        self.pages = list(pages)  # 关面板以后看到的画面(没给的就是编队页)
+        self.reads = 0
+        self.clicks, self.keys, self.logs = [], [], []
+
+    def next_frame(self):
+        return np.zeros((1440, 2560, 3), np.uint8)
+
+    def ocr(self, *box, frame=None, name=None):
+        slot = next(slot for slot in range(3) if box == self.ref_box(mode_label_box(slot)))
+        self.reads += 1
+        if slot not in self.shown or self.reads in self.unread:
+            return []
+        return [SimpleNamespace(name=f'共鸣模态·{self.shown[slot][1]}', x=0, y=0)]
+
+    def wait_ocr(self, *box, **kwargs):
+        return [SimpleNamespace(name='共鸣模态临时切换', x=0, y=0)] if self.opens else []
+
+    def click_ref(self, x, y, after_sleep=0):
+        self.clicks.append((x, y))
+        if not self.stuck:
+            for slot, modes in self.shown.items():
+                if (x, y) in (mode_icon_point(slot, 0), mode_icon_point(slot, 1)):
+                    modes.reverse()
+
+    def send_key(self, key, after_sleep=0):
+        self.keys.append(key)
+
+    def sleep(self, seconds):
+        pass
+
+    def read_page(self):
+        return Page(self.pages.pop(0) if self.pages else PAGE_FORMATION)
+
+    def log_info(self, message):
+        self.logs.append(message)
+
+
+class SwitchModesTest(unittest.TestCase):
+    """切模态: 用哪个照轴写的、没写的按队友定; 已经对了不点(再点会翻过去), 看不出来不乱点。"""
+
+    @staticmethod
+    def job(order, char_modes=None):
+        return SimpleNamespace(order=order, pick=pick(TOWER_MIDDLE, 1, order, char_modes=char_modes))
+
+    def test_already_right_is_not_clicked(self):
+        panel = FakeModePanel({2: ['电磁', '同奏']})
+        self.assertEqual(panel.set_modes(self.job(('Lily', 'Suoming', 'Hsin'))), (True, ''))
+        self.assertEqual((panel.clicks, panel.keys), ([MODE_BUTTON], ['esc']))
+        self.assertEqual(panel.logs, ['心用同奏模态(锁暝能获得同奏, 心才响应得了)'])
+
+    def test_switches_every_dual_member(self):
+        panel = FakeModePanel({1: ['聚爆', '集谐'], 2: ['聚爆', '震谐']})
+        self.assertEqual(panel.set_modes(self.job(('Chisa', 'Denia', 'Aemeath'))), (True, ''))
+        self.assertEqual([modes[1] for modes in panel.shown.values()], ['聚爆', '聚爆'])
+        self.assertEqual(panel.clicks, [MODE_BUTTON, mode_icon_point(1, 0), mode_icon_point(2, 1)])
+        panel = FakeModePanel({2: ['电磁', '同奏']})  # 轴写明的照写的
+        self.assertEqual(panel.set_modes(self.job(('Lily', 'Suoming', 'Hsin'), {'Hsin': '电磁'})), (True, ''))
+        self.assertEqual((panel.shown[2][1], panel.logs), ('电磁', ['心用电磁模态(轴里写的)']))
+
+    def test_unread_label_is_read_again_not_clicked(self):
+        panel = FakeModePanel({2: ['电磁', '同奏']}, unread=(1, 2))
+        self.assertEqual(panel.set_modes(self.job(('Lily', 'Suoming', 'Hsin'))), (True, ''))
+        self.assertEqual((panel.reads, panel.clicks), (3, [MODE_BUTTON]))
+
+    def test_side_tells_when_the_label_does_not(self):
+        panel = FakeModePanel({2: ['电磁', '同奏']}, unread=range(1, 9))
+        for side, mode in ((0, '同奏'), (1, '电磁'), (None, None)):
+            with mock.patch('src.task.TowerTask.mode_selected_side', return_value=side):
+                self.assertEqual(panel.read_mode(2, 'Hsin'), mode)
+
+    def test_not_switched(self):
+        """切不到: 轴写明的算没成(手法是照那个模态写的); 按队友定的提一句接着打。"""
+        order = ('Lily', 'Suoming', 'Hsin')
+        for char_modes, ok in (({'Hsin': '电磁'}, False), (None, True)):
+            mode = '电磁' if char_modes else '同奏'
+            panel = FakeModePanel({2: ['电磁', '电磁'] if mode == '同奏' else ['同奏', '同奏']}, stuck=True)
+            self.assertEqual(panel.set_modes(self.job(order, char_modes)), (ok, '' if ok else '心没切到电磁模态'))
+            self.assertEqual((len(panel.clicks), panel.keys), (4, ['esc']))  # ✦ + 点三次
+            panel = FakeModePanel({}, opens=False)
+            self.assertEqual(panel.set_modes(self.job(order, char_modes)),
+                             (ok, '' if ok else '没打开共鸣模态切换面板'))
+            self.assertEqual(panel.logs, ['没打开共鸣模态切换面板, 照游戏里现在的模态打'] if ok else [])
+
+    def test_panel_is_closed(self):
+        job = self.job(('Lily', 'Suoming', 'Hsin'))
+        panel = FakeModePanel({2: ['电磁', '同奏']}, pages=(PAGE_UNKNOWN,))  # 一下 esc 没关掉: 再按一下
+        self.assertEqual((panel.set_modes(job), panel.keys), ((True, ''), ['esc', 'esc']))
+        panel = FakeModePanel({}, opens=False, pages=(PAGE_UNKNOWN,))  # 其实开着, 标题没认出来: 关掉再往下走
+        self.assertEqual((panel.set_modes(job), panel.keys), ((True, ''), ['esc']))
+        panel = FakeModePanel({}, opens=False)  # 真没开: 还在编队页, 不按 esc
+        self.assertEqual((panel.set_modes(job), panel.keys), ((True, ''), []))
+
+    def test_teams_without_dual_members(self):
+        panel = FakeModePanel({})
+        for order in (('Sanhua', 'Suoming', 'Verina'), ('Baizhi', 'Augusta', 'Aemeath')):  # 没有 / 定不下来
+            self.assertEqual(panel.set_modes(self.job(order)), (True, ''))
+        self.assertEqual(panel.clicks, [])
 
 
 class ProbeUnknownCardsTest(unittest.TestCase):
