@@ -32,6 +32,7 @@
 没写「X抗性」的(比如每轮最后的宝箱怪)当不抗, 直接按分数挑; 读不出也当不抗(日志 matrix team page 里有原文)。
 自己的等级低于设定的人: 默认上场时从「模板角色」里选; 设成不上场就当列表里没有他。用户另外点名的人也从模板里选。
 """
+import math
 import re
 import time
 from collections import Counter
@@ -238,22 +239,25 @@ def find_team_row(texts, number):
 RETRY_SAME = 'same'  # 同一队在这个位置再打一次
 RETRY_SWAP = 'swap'  # 换一队在这个位置打
 RETRY_CARD = 'card'  # 同一队换一张增幅回路再打一次(两张估得差不多, 比一比; matrix_cards.close_second)
+RETRY_LUCK = 'luck'  # 打得不差的队同一队、同一张卡再打一次: 估再打一局能多拿的分(retry_gain)够设的门槛
 RETRY_GOOD = 0.75  # 打出估分的这么多成算打得还行
 RETRY_GOOD_FALLEN = 0.9  # 有人倒了: 到估分九成才算还行
 RETRY_GAP = 0.2  # 比估分(或已有最好的)少不到这一轮一只怪满血分值的这么多成, 不值得再花一局
 SAME_TEAM_TRIES = 2  # 同一队在一个位置最多打几次, 再不行换队
 SLOT_TEAMS = 3  # 一个位置最多试几支队
+MODEL_SPREAD = 0.35  # 出分模型估一队的分差多少(对数标准差): 12-18 回放强队实际/估分散 0.41, 去掉一局本身的浮动
 
 
 @dataclass(frozen=True)
 class Attempt:
     """一个位置打的一次: 谁(frozenset)、得分、开打前模型估的分(没有模型 None)、有没有人倒、
-    这一局里有人倒了重开过几次(场内 esc 菜单的「重新挑战」, 见 MatrixTask.fight_once)。"""
+    这一局里有人倒了重开过几次(场内 esc 菜单的「重新挑战」, 见 MatrixTask.fight_once)、带的增幅回路。"""
     members: frozenset
     score: float
     expected: float | None = None
     fallen: bool = False
     restarts: int = 0
+    card: str = ''
 
 
 def underperformed(attempt, unit):
@@ -266,19 +270,42 @@ def underperformed(attempt, unit):
 
 def next_try(attempts, extra, unit):
     """一个位置按顺序打过的几次 -> RETRY_SAME / RETRY_SWAP / None(不打了, 留分最高的那次)。
-    最后一次打差了: 这队打不满 SAME_TEAM_TRIES 次就再打一次, 打满了换一队(最多 SLOT_TEAMS 队; 没有估分不换);
+    分最高的那次(覆盖框留下的记录)都打差了: 最后打的那队打不满 SAME_TEAM_TRIES 次就再打一次, 打满了换一队
+    (最多 SLOT_TEAMS 队; 没有估分不换); 已经有一次打得不差, 后来再打的打差了也不管(记录留的是好的那次)。
     局里倒人重开过的也算这队打过几次(重开过还打差了就直接换队, 不再原队重打); extra = 这个位置最多再打几次。"""
     if not attempts or len(attempts) - 1 >= extra:
         return None
-    last = attempts[-1]
-    if not underperformed(last, unit):
+    if not underperformed(max(attempts, key=lambda attempt: attempt.score), unit):
         return None
+    last = attempts[-1]
     tries = sum(1 + attempt.restarts for attempt in attempts if attempt.members == last.members)
     if tries < SAME_TEAM_TRIES:
         return RETRY_SAME
     if last.expected is not None and len({attempt.members for attempt in attempts}) < SLOT_TEAMS:
         return RETRY_SWAP
     return None
+
+
+def _normal_cdf(value):
+    return 0.5 * (1 + math.erf(value / math.sqrt(2)))
+
+
+def retry_gain(expected, scores, best, spread, model_spread=MODEL_SPREAD):
+    """同一队(同一张卡)在这个位置再打一局, 估比现在的记录 best 多拿多少分(覆盖框留高的, 打低了不亏): E[max(0, X - best)]。
+    一局的分 X 按对数正态, 上下浮动 spread(对数标准差: 同一队同一张卡在同一个位置重打的, MatrixStore.replay_spread);
+    中位数先按模型估的分(expected, 没有就不用; 模型估得准不准是 model_spread), 再拿这队在这个位置打过的几次
+    (scores, 打崩的别给)修正: 重打的浮动比模型的偏差小得多, 打过一次就差不多听打出来的了。"""
+    logs = [math.log(score) for score in scores if score > 0]
+    if best <= 0 or spread <= 0 or not (logs or (expected and expected > 0)):
+        return 0.0
+    precision, total = len(logs) / spread ** 2, sum(logs) / spread ** 2
+    if expected and expected > 0 and model_spread > 0:
+        precision += 1 / model_spread ** 2
+        total += math.log(expected) / model_spread ** 2
+    mean = total / precision
+    width = math.sqrt(spread ** 2 + 1 / precision)  # 一局本身的浮动 + 中位数还拿不准的
+    gap = (mean - math.log(best)) / width
+    return max(0.0, math.exp(mean + width * width / 2) * _normal_cdf(gap + width) - best * _normal_cdf(gap))
 
 
 def worth_trying(expected, best, unit):

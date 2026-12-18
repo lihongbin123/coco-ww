@@ -18,7 +18,10 @@
   2~3 链主C ≈ 2 只, 6 链 ≈ 5~6 只(用户说的「2/3 链一周目一个半到两个 boss、6 链三到五个」, 扣掉打死一只
   等下一只的时间正好对得上; 这期 14 队的记录也对得上)。限定五星队友的命座也算(team_chain_factor, 用户 12-16 要的)。
 - 打过的按记录学(MatrixStore): 得分按当时的进度、怪、倍率倒推实力; 新的记录权重高(HALF_LIFE_DAYS 减半);
-  打的时候和现在命座不一样按命座换算。
+  打的时候和现在命座不一样按命座换算; 打的时候的代码和现在要用的不一样(换了轴、改过代码)降权(OLD_CODE_WEIGHT);
+  手打的记录(12-14 拿用户手打的挑战记录当的种子)会重打留好的, 学实力只算一部分、不拿来比卡和算波动;
+  标了 skip 的局(已知那局代码出了毛病, 比如 12-14 启动轴被跳过)不学实力, 只拿来解每只怪的分值。
+  每队一局的分上下浮动多少也学(spread): 全自动分析拿它算强队打得不差时再打一局值不值(matrix_run.retry_gain)。
   没打过的队用「同一个主C的队」和「全部队整体」比先验偏强偏弱多少修正。主C、命座、新旧、属性、体系,
   怪的抗性、推荐体系, 这些每期都有的东西就是跨期通用的标识; 每期的怪、血量、倍率从游戏里读、从记录里解。
 
@@ -820,6 +823,29 @@ SOLVE_ROUNDS = 60
 # 不知道带的卡说明(以前的记录、没读出说明)的按这个算(一般选的卡大概 +20~30%)
 DEFAULT_CARD_GAIN = 1.22
 CARD_SHRINK = 1.0  # 学每队带每张卡的修正: 记录少时往「估得准」收
+RECORD_MANUAL = 'manual'  # FightRecord.source: 手打的
+MANUAL_WEIGHT = 0.3  # 手打的记录学实力只算这么多: 手打会重打留好的(12-14 同样的队自动打一次约六成五), 比自动打一局高
+OLD_CODE_WEIGHT = 0.3  # 记录打的时候的代码和现在要用的不一样(换了轴、改过代码): 学实力、比卡只算这么多
+# 同一队带同一张卡在同一个位置再打一局, 分上下浮动多少(对数标准差; MatrixStore.replay_spread)。12-18 实机: 强队重打
+# 爱琳莫 5 局散 0.031、心锁莉 0.034、弗坎莫 0.017, 弱队(几百分的)0.06~0.11, 一起算 0.056
+REPLAY_SPREAD = 0.05  # 没有重打过的记录时用这个
+REPLAY_SHRINK = 4.0  # 学全体的: 默认值当这么多份自由度(n 局算 n - 1 份)
+REPLAY_OWN_SHRINK = 2.0  # 学每队自己的: 往全体的收, 全体的当这么多份
+BROKEN_SHARE = 0.85  # 同一个位置同一队打的, 不到打得最好那局的这么多成: 打崩了(倒人、卡住), 不算一局正常的浮动
+
+
+def broken(score, best, fallen=False):
+    """同一个位置同一队打的一局打崩了: 有人倒着, 或者不到打得最好那局(best)的 BROKEN_SHARE。
+    算重打浮动(replay_spread)、估再打一局多拿多少(MatrixTask.luck_retry)都不拿它。"""
+    return bool(fallen) or score < BROKEN_SHARE * best
+
+
+def code_weight(recorded, current):
+    """记录打的时候的代码(recorded)和现在要用的(current)不一样: OLD_CODE_WEIGHT; 一样或哪边不知道('' / None,
+    12-18 以前的记录、还没下到本地的轴): 1。"""
+    if not recorded or not current or recorded == current:
+        return 1.0
+    return OLD_CODE_WEIGHT
 
 
 def _form_name(form):
@@ -848,6 +874,9 @@ class FightRecord:
     total: float = 0.0
     time: float = 0.0
     fallen: bool = False  # 打完时有人倒着(不拿来比卡)
+    source: str = ''  # '' = 自动矩阵打的; RECORD_MANUAL = 手打的
+    skip: str = ''  # 不学实力、不比卡、不算浮动的原因(那局代码出了毛病之类); 解每只怪的分值照用
+    code: str = ''  # 打的时候用的代码(team_code.code_tag); '' = 不知道(12-18 以前的记录)
 
     @property
     def key(self):
@@ -861,6 +890,9 @@ class FightRecord:
         }
         if self.fallen:
             data['fallen'] = True
+        for name in ('source', 'skip', 'code'):
+            if getattr(self, name):
+                data[name] = getattr(self, name)
         if self.chains is not None:
             data['chains'] = dict(self.chains)
         if self.modes:
@@ -879,7 +911,8 @@ class FightRecord:
                    chain=int(data.get('chain') or 0), chains=_chains_from(data.get('chains')),
                    buff=str(data.get('buff') or ''),
                    total=float(data.get('total') or 0), time=float(data.get('time') or 0),
-                   fallen=bool(data.get('fallen')))
+                   fallen=bool(data.get('fallen')), source=str(data.get('source') or ''),
+                   skip=str(data.get('skip') or ''), code=str(data.get('code') or ''))
 
 
 def _chains_from(data):
@@ -1088,14 +1121,15 @@ class MatrixStore:
         season.points.update(values)
 
     def observed(self, now=None):
-        """每条记录倒推出来的实力: [(记录, 实力, 当时的先验, 权重)]; 结果缓存, 记录、分值变了重算。"""
+        """每条记录倒推出来的实力: [(记录, 实力, 当时的先验, 权重)]; 结果缓存, 记录、分值变了重算。
+        权重: 新的高(HALF_LIFE_DAYS 减半), 手打的只算 MANUAL_WEIGHT; 标了 skip 的不在里面。"""
         if self._observed is not None:
             return self._observed
         now = time.time() if now is None else now
         out = []
         for record in self.records:
             season = self.seasons.get(record.season)
-            if season is None or record.points <= 0:
+            if season is None or record.points <= 0 or record.skip:
                 continue
             profile = TeamProfile(record.key, record.members, record.rover_form,
                                   team_element(record.members, record.rover_form),
@@ -1106,22 +1140,25 @@ class MatrixStore:
                 record.members, season.boosts, record.rover_form, _RecordRoster(record))
             strength /= recorded_card_gain(record, season, lead)
             age = max(0.0, (now - record.time) / 86400) if record.time else 0.0
-            out.append((record, strength, _recorded_prior(record), 0.5 ** (age / HALF_LIFE_DAYS)))
+            weight = 0.5 ** (age / HALF_LIFE_DAYS) * (MANUAL_WEIGHT if record.source == RECORD_MANUAL else 1.0)
+            out.append((record, strength, _recorded_prior(record), weight))
         self._observed = out
         return out
 
-    def card_corrections(self, key, modes=None):
+    def card_corrections(self, key, modes=None, code=None):
         """这队带每张卡打出来比估的强多少 {卡名: 倍数}: 同一队带不同卡打的记录(都折掉了估的卡收益)互相比,
-        比这队平均强的卡往上修; 只带过一种卡的没法比(空)。有人倒着打完的、不知道卡说明的记录不算;
-        给了 modes(characters.team_modes)的话, 双模态的人当时用的模态不是这样的也不算。"""
+        比这队平均强的卡往上修; 只带过一种卡的没法比(空)。有人倒着打完的、手打的(手打会重打, 和自动打的差别不全是卡的)、
+        不知道卡说明的记录不算; 给了 modes(characters.team_modes)的话, 双模态的人当时用的模态不是这样的也不算;
+        code = 现在要用的代码, 换代码以前的记录降权。"""
         rows = []
         for record, strength, _prior, weight in self.observed():
             season = self.seasons.get(record.season)
-            if record.key != key or strength <= 0 or record.fallen or season is None or record.buff not in season.cards:
+            if record.key != key or strength <= 0 or record.fallen or record.source == RECORD_MANUAL \
+                    or season is None or record.buff not in season.cards:
                 continue
             if modes is not None and team_modes(record.members, record.modes, record.rover_form) != modes:
                 continue
-            rows.append((record.buff, math.log(strength), weight))
+            rows.append((record.buff, math.log(strength), weight * code_weight(record.code, code)))
         titles = {title for title, _value, _weight in rows}
         if len(titles) < 2:
             return {}
@@ -1134,23 +1171,24 @@ class MatrixStore:
             out[title] = math.exp(sum(weight * (value - mean) for value, weight in mine) / (weight_sum + CARD_SHRINK))
         return out
 
-    def card_ranking(self, members, rover_form=None, modes=None, cards=(), roster=None, templates=(), learned=True):
+    def card_ranking(self, members, rover_form=None, modes=None, cards=(), roster=None, templates=(), learned=True,
+                     code=None):
         """这队带这期每张卡的增伤倍数(learned: 含学到的修正) [(卡名, 倍数)], 第一个是要带的: 从高到低, 双模态的队模态
-        对应的那张在最前(prefer_mode_card); 没有卡的说明 []。"""
+        对应的那张在最前(prefer_mode_card); 没有卡的说明 []。code = 现在要用的代码(学修正时换代码以前的记录降权)。"""
         cards = list(cards or ())
         if not cards:
             return []
         members = tuple(members)
         modes = team_modes(members, modes, rover_form)
         team = team_damage(members, rover_form, modes, lead_of(members, roster, rover_form))
-        fixes = self.card_corrections(profile_key(members, rover_form, templates), modes) if learned else {}
+        fixes = self.card_corrections(profile_key(members, rover_form, templates), modes, code) if learned else {}
         return prefer_mode_card(rank_cards(cards, team, fixes), members, rover_form, modes, fixes)
 
     def card_choice(self, members, rover_form=None, modes=None, cards=(), card=None, roster=None, templates=(),
-                    learned=True):
+                    learned=True, code=None):
         """这队带卡的增伤倍数 -> (卡名, 倍数): card 给了(这期有这张)就算这张, 不然取 card_ranking 要带的那张;
         没有卡的说明 ('', DEFAULT_CARD_GAIN)。"""
-        ranking = self.card_ranking(members, rover_form, modes, cards, roster, templates, learned)
+        ranking = self.card_ranking(members, rover_form, modes, cards, roster, templates, learned, code)
         if not ranking:
             return '', DEFAULT_CARD_GAIN
         return next((pair for pair in ranking if card and pair[0] == card), ranking[0])
@@ -1170,11 +1208,12 @@ class MatrixStore:
         return math.exp(shift)
 
     def profile(self, members, roster=None, rover_form=None, modes=None, kind=KIND_NORMAL, templates=(),
-                candidate=None, boosts=None, cards=None, card=None, even=False):
+                candidate=None, boosts=None, cards=None, card=None, even=False, code=None):
         """一支队排先后用的样子: 先验(按记录修正) + 这队自己的记录(按命座变化换算), 再乘这期的共鸣者强化(boosts)
         和要带的增幅回路(cards = 这期的卡 [Card], card = 带哪张; 没给带哪张按最好的那张; 没有卡的说明按 DEFAULT_CARD_GAIN)。
         even: 拿同一个主C打过的队和没打过的队比, 要一视同仁: 学到的选卡修正只有打过的队有, 不算; 自己的记录也取对数平均
-        (和 adjustment 一样)。不然打过的队平白高一两成。"""
+        (和 adjustment 一样)。不然打过的队平白高一两成。
+        code: 这队现在要用的代码(team_code.code_tag): 打的时候代码不一样的记录降权(code_weight)。"""
         members = tuple(members)
         templates = tuple(name for name in templates or () if name in members)
         key = profile_key(members, rover_form, templates)
@@ -1188,7 +1227,7 @@ class MatrixStore:
             return strength * team_chain_factor(members, lead, roster, rover_form, modes) \
                 / team_chain_factor(members, lead, _RecordRoster(record, lead, roster), rover_form, modes)
 
-        own = [(scaled(strength, record), weight)
+        own = [(scaled(strength, record), weight * code_weight(record.code, code))
                for record, strength, _prior, weight in self.observed() if record.key == key and strength > 0]
         if own:
             total = PRIOR_WEIGHT + sum(weight for _strength, weight in own)
@@ -1200,9 +1239,37 @@ class MatrixStore:
         else:
             strength = base
         strength *= boost_factor(members, boosts, rover_form, roster)
-        strength *= self.card_choice(members, rover_form, modes, cards, card, roster, templates, learned=not even)[1]
+        strength *= self.card_choice(members, rover_form, modes, cards, card, roster, templates, learned=not even,
+                                     code=code)[1]
         return TeamProfile(key, members, rover_form, team_element(members, rover_form),
                            team_systems(members, rover_form, modes), strength, prior, len(own), candidate)
+
+    def replay_spread(self, key=None):
+        """同一队带同一张卡在同一个位置再打一局, 分上下浮动多少(对数标准差)。看记录里同一期、同一个开打位置、同一队、
+        同一张卡、同一份代码打过几次的散得多开(自动打的; 打崩的不算, 见 broken), 往 REPLAY_SPREAD 收;
+        给了 key 再往这队自己打过的收。跟出分模型估得准不准(MODEL_SPREAD)是两回事: 12-18 拿模型的偏差当一局的浮动,
+        估再打一局能多拿的分高了 8 倍多。"""
+        groups = {}
+        for record in self.records:
+            if record.source == RECORD_MANUAL or record.skip or record.points <= 0:
+                continue
+            group = (record.season, _progress_tuple(record.start), record.key, record.buff, record.code)
+            groups.setdefault(group, []).append(record)
+        square = freedom = own_square = own_freedom = 0.0
+        for group, rows in groups.items():
+            best = max(record.points for record in rows)
+            logs = [math.log(record.points) for record in rows if not broken(record.points, best, record.fallen)]
+            if len(logs) < 2:
+                continue
+            mean = sum(logs) / len(logs)
+            deviation = sum((value - mean) ** 2 for value in logs)
+            square, freedom = square + deviation, freedom + len(logs) - 1  # n 局离它们自己的平均只有 n - 1 份自由度
+            if group[2] == key:
+                own_square, own_freedom = own_square + deviation, own_freedom + len(logs) - 1
+        spread = math.sqrt((square + REPLAY_SHRINK * REPLAY_SPREAD ** 2) / (freedom + REPLAY_SHRINK))
+        if key is not None:
+            spread = math.sqrt((own_square + REPLAY_OWN_SHRINK * spread ** 2) / (own_freedom + REPLAY_OWN_SHRINK))
+        return spread  # 打崩的不算, 剩下的都在最好那局的 85% 以内: 散不到 0.1
 
 
 class _RecordRoster:
@@ -1253,13 +1320,15 @@ def _recorded_prior(record):
 class MatrixState:
     """自动矩阵这一队开打前读到的: 这期的怪、现在打到哪; 挑队时拿来排先后。
     templates(类名们) -> 这队里从模板角色选的人(MatrixTask.templates_for); resist = 管不管怪的抗性;
-    fixed = 前面几队比完换上的标准队(matrix_run.compare_lineups 记的, 一次跑的几队共用这个列表): 接着照它排。"""
+    fixed = 前面几队比完换上的标准队(matrix_run.compare_lineups 记的, 一次跑的几队共用这个列表): 接着照它排;
+    code_of(AxisEntry) -> 这份轴现在的代码指纹(MatrixTask.code_of; None = 不分代码)。"""
     season: Season
     progress: Progress
     store: MatrixStore
     resist: bool = True
     templates: object = None
     fixed: list = field(default_factory=list)
+    code_of: object = None
 
 
 def candidate_profiles(candidates, state, roster=None, cache=None, even=False):
@@ -1269,11 +1338,13 @@ def candidate_profiles(candidates, state, roster=None, cache=None, even=False):
     for candidate in candidates:
         entry = candidate.entry
         members = tuple(candidate.order or entry.members)
-        key = members, entry.rover_form, entry.kind, tuple(sorted(entry.play_modes.items()))
+        code = state.code_of(entry) if state.code_of is not None else None
+        key = members, entry.rover_form, entry.kind, tuple(sorted(entry.play_modes.items())), code
         if key not in cache:
             templates = tuple(state.templates(members)) if state.templates is not None else ()
             cache[key] = state.store.profile(members, roster, entry.rover_form, entry.play_modes, entry.kind, templates,
-                                             None, state.season.boosts, state.season.card_list(), even=even)
+                                             None, state.season.boosts, state.season.card_list(), even=even,
+                                             code=code)
         profiles.append(replace(cache[key], candidate=candidate))
     return profiles
 

@@ -2461,17 +2461,29 @@ class EndgameTab(CustomTab):
         self.matrix_shots_check.toggled.connect(
             lambda value: self._set_matrix_option(MatrixTask.CONFIG_SHOTS, bool(value)))
         checks.addWidget(self.matrix_shots_check)
-        retry_label = QLabel('打差了重打')
+        retry_label = QLabel('每队最多重打')
         checks.addWidget(retry_label)
         self.matrix_retry_box = NumberBox(4, 0, 9)
-        self.matrix_retry_box.setToolTip('奇点扩张一队打得比估的少很多(或有人倒了)就在这个位置再打: 同一队两次还不行换一队, '
-                                         '留分最高的那次, 重打不多扣疲劳。这是一个位置最多多打几次, 0 = 不重打')
+        self.matrix_retry_box.setToolTip('奇点扩张一队打得比估的少很多(或有人倒了)就在这个位置再打: 同一队两次还不行换一队; '
+                                         '打得不差的按右边的分数再打。留分最高的那次, 重打不多扣疲劳。0 = 不重打')
         self.matrix_retry_box.valueChanged.connect(
             lambda value: self._set_matrix_option(MatrixTask.CONFIG_RETRY, int(value)))
         checks.addWidget(self.matrix_retry_box)
         times_label = QLabel('次')
         checks.addWidget(times_label)
-        self.matrix_retry_widgets = (retry_label, self.matrix_retry_box, times_label)  # 只有全自动分析才重打
+        luck_label = QLabel('估计多拿')
+        checks.addWidget(luck_label)
+        self.matrix_luck_box = NumberBox(1000, 0, 20000, step=500)
+        self.matrix_luck_box.setToolTip('打得不差的队: 按它一局的分上下浮动多少, 估同一队再打一局比现在的记录多拿多少分, '
+                                        '够这个数就再打(一局三四分钟)。0 = 打得不差就不再打')
+        self.matrix_luck_box.valueChanged.connect(
+            lambda value: self._set_matrix_option(MatrixTask.CONFIG_LUCK, int(value)))
+        checks.addWidget(self.matrix_luck_box)
+        luck_tail = QLabel('分也重打')
+        checks.addWidget(luck_tail)
+        # 只有全自动分析才重打
+        self.matrix_retry_widgets = (retry_label, self.matrix_retry_box, times_label, luck_label, self.matrix_luck_box,
+                                     luck_tail)
         checks.addStretch(1)
         layout.addLayout(checks)
         template_row = QHBoxLayout()
@@ -2504,8 +2516,8 @@ class EndgameTab(CustomTab):
     def _matrix_widgets(self):
         """最后一个是开始按钮(摆选项时不挡它的信号)。"""
         return (self.matrix_sub_combo, self.matrix_buff_box, self.matrix_max_box, self.matrix_resist_check,
-                self.matrix_rehearsal_check, self.matrix_shots_check, self.matrix_retry_box, self.matrix_level_box,
-                self.matrix_low_combo, self.matrix_template_edit, self.matrix_button)
+                self.matrix_rehearsal_check, self.matrix_shots_check, self.matrix_retry_box, self.matrix_luck_box,
+                self.matrix_level_box, self.matrix_low_combo, self.matrix_template_edit, self.matrix_button)
 
     def _sync_matrix_options(self):
         """选项框照任务存的值(configs/MatrixTask.json)摆好。"""
@@ -2533,6 +2545,11 @@ class EndgameTab(CustomTab):
             except (TypeError, ValueError):
                 retry = 4
             self.matrix_retry_box.setValue(retry)
+            try:
+                luck = int(config.get(MatrixTask.CONFIG_LUCK, 1000))
+            except (TypeError, ValueError):
+                luck = 1000
+            self.matrix_luck_box.setValue(luck)
             try:
                 level = int(config.get(MatrixTask.CONFIG_LEVEL, FULL_LEVEL) or FULL_LEVEL)
             except (TypeError, ValueError):

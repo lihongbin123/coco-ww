@@ -187,19 +187,20 @@ class EndgameTabTest(unittest.TestCase):
         self.assertEqual((tab.matrix_level_box.value(), tab.matrix_low_combo.currentText()), (90, LOW_TEMPLATE))
 
     def test_matrix_retry_option(self):
-        """自动矩阵「打差了重打几次」: 存在矩阵任务的设置里, 没设过是 4。"""
+        """自动矩阵「每队最多重打几次」「估计多拿多少分也重打」: 存在矩阵任务的设置里, 没设过是 4 次、1000 分。"""
         from types import SimpleNamespace
         from src.task.MatrixTask import MatrixTask
         tab = self.make_tab()
-        task = SimpleNamespace(config={MatrixTask.CONFIG_RETRY: 2}, info={})
+        task = SimpleNamespace(config={MatrixTask.CONFIG_RETRY: 2, MatrixTask.CONFIG_LUCK: 3000}, info={})
         tab._task_of = lambda cls: task if cls is MatrixTask else None
         tab._sync_matrix_options()
-        self.assertEqual(tab.matrix_retry_box.value(), 2)
+        self.assertEqual((tab.matrix_retry_box.value(), tab.matrix_luck_box.value()), (2, 3000))
         tab.matrix_retry_box.setValue(0)
-        self.assertEqual(task.config[MatrixTask.CONFIG_RETRY], 0)
+        tab.matrix_luck_box.setValue(0)
+        self.assertEqual((task.config[MatrixTask.CONFIG_RETRY], task.config[MatrixTask.CONFIG_LUCK]), (0, 0))
         task.config = {}
         tab._sync_matrix_options()
-        self.assertEqual(tab.matrix_retry_box.value(), 4)
+        self.assertEqual((tab.matrix_retry_box.value(), tab.matrix_luck_box.value()), (4, 1000))
 
     def test_style_per_mode(self):
         """打法每个本各选各的: 全自动分析的配队表不看手选(手选的留着, 换回按配队表又用上), 点格子不开选人面板,

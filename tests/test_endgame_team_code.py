@@ -166,6 +166,29 @@ class CodeStatusTest(TempConfigCase):
         self.assertEqual(chars[0].MARK, 'live')
 
 
+class CodeTagTest(TempConfigCase):
+    """代码指纹(出分模型分「换没换过代码」): 几个人实际加载的代码; 改一个字就变, 换行符不算; 不知道的 ''。"""
+
+    def test_tags(self):
+        native = team_code.code_tag(entry(SOURCE_NATIVE, KIND_NATIVE))
+        live = team_code.code_tag(entry(SOURCE_LOCAL, local_folder=str(self.live), is_live=True))
+        variant = team_code.code_tag(entry(local_folder=str(self.variant)))
+        self.assertEqual(len({native, live, variant}), 3)
+        self.assertTrue(all(len(tag) == 10 for tag in (native, live, variant)))
+        self.assertEqual(team_code.code_tag(entry(SOURCE_NATIVE, KIND_NATIVE)), native)
+        self.assertEqual(team_code.code_tag(entry(code={'filename': 'x.zip'})), '')  # 还没下到本地
+        self.assertEqual(team_code.code_tag(entry(SOURCE_LOCAL, local_folder=str(Path(self.temp.name) / 'gone'))), '')
+        path = self.variant / 'Hsin.py'
+        data = path.read_bytes()  # 换行符换成另一种(write_text 在 Windows 上写的是 CRLF)
+        path.write_bytes(data.replace(b'\r\n', b'\n') if b'\r\n' in data else data.replace(b'\n', b'\r\n'))
+        self.assertEqual(team_code.code_tag(entry(local_folder=str(self.variant))), variant)
+        path.write_text(custom_code('Hsin', 'variant2'), encoding='utf-8')
+        self.assertNotEqual(team_code.code_tag(entry(local_folder=str(self.variant))), variant)
+        # 存档里没有的人按内置代码: 和整队内置的只差心那一份
+        (self.variant / 'Hsin.py').unlink()
+        self.assertEqual(team_code.code_tag(entry(local_folder=str(self.variant))), native)
+
+
 class EnsureLocalCopyTest(TempConfigCase):
     def archive(self, hsin_mark):
         codes = {name: custom_code(name, 'live') for name in TEAM}

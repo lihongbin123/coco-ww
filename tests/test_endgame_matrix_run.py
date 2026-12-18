@@ -8,6 +8,7 @@
 import itertools
 import os
 import sys
+import threading
 import time
 import unittest
 from dataclasses import replace
@@ -29,8 +30,8 @@ from src.endgame.matrix_run import (  # noqa: E402
     PAGE_OVERWRITE, PAGE_PERIODIC, PAGE_RESULT, PAGE_TEAM, PAGE_UNKNOWN, PAGE_WORLD, RETRY_SAME, RETRY_SWAP,
     Attempt, MatrixJob, MatrixResult, Overwrite, Page, TeamInfo, any_team_left, can_field, check_team_score,
     choose_team, fill_result, find_team_row, next_try, parse_current_score, parse_members, parse_overwrite, parse_page,
-    parse_result, parse_team_info, parse_total_score, refund, settle_unseen, skipped_low, spend, template_members,
-    total_settled, underperformed, worth_trying,
+    parse_result, parse_team_info, parse_total_score, refund, retry_gain, settle_unseen, skipped_low, spend,
+    template_members, total_settled, underperformed, worth_trying,
 )
 from src.endgame.matrix_model import Enemy, FightRecord, MatrixStore, Progress, Season  # noqa: E402
 from src.endgame.roster import Roster  # noqa: E402
@@ -40,11 +41,13 @@ from src.endgame.planner import (  # noqa: E402
 from src.endgame.formation import (  # noqa: E402
     LIST_TAB_CENTERS, MATRIX_MODE_BUTTON, SCROLLBAR_SPAN, SCROLLBAR_X, TAB_OWN, TAB_TEMPLATE,
 )
-from src.task.BaseCombatTask import CharDeadException, NotInCombatException  # noqa: E402
+from src.task.BaseCombatTask import BaseCombatTask, CharDeadException, NotInCombatException  # noqa: E402
+from src.task.BaseWWTask import BaseWWTask  # noqa: E402
 from src.task.MatrixTask import (  # noqa: E402
     ARENA_MARKER, ARENA_RUNNING, BUFF_CARD_XS, CLOSE_REF, DIALOG_CANCEL_POINT, FAILED_SWITCH, LIST_CONFIRM_POINT,
     MAIN_ROW_CLICK_X, OVERWRITE_CANCEL_POINT, OVERWRITE_CONFIRM_POINT, PRE_FIGHT_WAIT, RESTART_LIMIT,
-    RESULT_READ_INTERVAL, RESULT_SETTLE_TIME, SKIPPED_NEXT, SKIPPED_POPUP, MatrixTask, SlotRun,
+    RESULT_READ_INTERVAL, RESULT_SETTLE_TIME, SKIPPED_NEXT, SKIPPED_POPUP, START_CHECK_TIME, START_PRESSES, MatrixTask,
+    SlotRun,
 )
 
 
@@ -339,12 +342,13 @@ class BuffTest(unittest.TestCase):
     TITLES = ('通用强化', '异常效应强化', '基础伤害强化', '谐度破坏强化')  # 12-09 这期
 
     def run_buff(self, choice, selectable, opened=True, filled=True, equipped=None, titles=(), known=(), default=1,
-                 job=None, auto=False, cards=None, modes=None):
+                 job=None, auto=False, cards=None, modes=None, last='', retry=False):
         """choice: 配队表里这队单独选的(卡名 / 位置 / None); selectable: 点得上的位置; equipped: 这队本来装着的
         (「已选择」); titles: 这次读到的卡名; known: 上次读到的。点中的看边框(buff_pending)。
         auto: 全自动分析(job 给这队); cards: 这期存过的卡说明 {卡名: 说明}(None = 没有出分模型);
-        modes: 切完模态面板上读到的。"""
-        state = {'pending': None, 'page': PAGE_TEAM}
+        modes: 切完模态面板上读到的; last: 这个位置上一次带的卡(重打时); retry: 重打这个位置。
+        opened: 点几下方块才打得开增幅回路(True = 第一下, False = 打不开)。"""
+        state = {'pending': None, 'page': PAGE_TEAM, 'opens': 0}
         clicks = []
         self.logs = []
 
@@ -355,7 +359,8 @@ class BuffTest(unittest.TestCase):
                 state['pending'] = index
 
         def click_ref(x, y, after_sleep=0):
-            if opened:
+            state['opens'] += 1
+            if opened is True or (opened and state['opens'] >= opened):
                 state['page'] = PAGE_BUFF
 
         def click_box(box, after_sleep=0):
@@ -374,15 +379,15 @@ class BuffTest(unittest.TestCase):
             log_info=self.logs.append, sub=MATRIX_SINGULARITY, buff_choice=lambda job: choice,
             read_buff_titles=lambda: tuple(titles), buff_position=lambda: default,
             auto=auto, learn_cards=lambda titles: None, roster=None, templates_for=lambda order: (),
-            modes_now=dict(modes or {}),
+            modes_now=dict(modes or {}), code_of=lambda entry: '', buff_title=last,
             season=None if cards is None else Season(enemies=(Enemy('怪'),), cards=dict(cards)),
             store=None if cards is None else MatrixStore(path='nul'))
         bind(task, 'pick_card', 'modes_in_use')
         with mock.patch('src.task.MatrixTask.buff_slot_filled', return_value=filled), \
                 mock.patch('src.task.MatrixTask.buff_pending', side_effect=lambda frame: state['pending']), \
                 mock.patch('src.task.MatrixTask.load_titles', return_value=tuple(known)):
-            result = MatrixTask.set_buff(task, job), clicks
-        self.buff_title = task.buff_title
+            result = MatrixTask.set_buff(task, job, retry=retry), clicks
+        self.buff_title, self.opens = task.buff_title, state['opens']
         return result
 
     def test_set_buff(self):
@@ -398,6 +403,25 @@ class BuffTest(unittest.TestCase):
         self.assertEqual(self.run_buff(3, set()), ((False, '增幅回路一个都选不上'), [x3, x4, x1, x2, 'esc']))
         self.assertEqual(self.run_buff(3, {1, 2, 3, 4}, filled=False)[0], (False, '增幅回路没选上'))
         self.assertEqual(self.run_buff(3, {1, 2, 3, 4}, opened=False, filled=False)[0], (False, '打不开增幅回路'))
+        self.assertEqual(self.opens, 2)  # 打不开再点一下
+
+    def test_buff_not_opened(self):
+        """点了方块打不开增幅回路、方块里已经有卡: 照用; 重打这个位置时记上一次带的那张, 不是重打的不知道是哪张。
+        第一下没打开、第二下打开了照常选。"""
+        x1, x2, x3, x4 = BUFF_CARD_XS
+        hsin = MatrixJob(MATRIX_SINGULARITY, 1, team('Hsin', 'Suoming', 'Lily'))
+        self.assertEqual(self.run_buff(None, {1, 2, 3, 4}, opened=False, job=replace(hsin, card='基础伤害强化'),
+                                       last='基础伤害强化', retry=True), ((True, ''), []))
+        self.assertEqual(self.buff_title, '基础伤害强化')
+        self.assertIn('没打开增幅回路, 方块里已经有了, 照用(这个位置上一次带的「基础伤害强化」)', self.logs)
+        self.run_buff(None, {1, 2, 3, 4}, opened=False, job=replace(hsin, card='通用强化'), last='基础伤害强化',
+                      retry=True)
+        self.assertEqual(self.buff_title, '基础伤害强化')  # 装着的还是上一次那张
+        self.assertTrue(self.logs[-1].endswith('要换的「通用强化」没换上'), self.logs[-1])
+        self.run_buff(None, {1, 2, 3, 4}, opened=False, job=hsin, last='基础伤害强化')
+        self.assertEqual(self.buff_title, '')
+        self.assertEqual(self.run_buff(3, {1, 2, 3, 4}, opened=2, titles=self.TITLES), ((True, ''), [x3, '确认']))
+        self.assertEqual((self.opens, self.buff_title), (2, '基础伤害强化'))
 
     def test_buff_by_title(self):
         x1, x2, x3, x4 = BUFF_CARD_XS
@@ -463,6 +487,10 @@ class BuffTest(unittest.TestCase):
         self.assertEqual(self.run_buff(None, {1, 2, 3, 4}, titles=self.TITLES, job=replace(hsin, card='通用强化'),
                                        auto=True, cards=self.S18)[1], [x1, '确认'])
         self.assertIn('这次换「通用强化」打, 和上一次比', self.logs)
+        # 打得不差再打: 带的还是上一次那张
+        self.assertEqual(self.run_buff(None, {1, 2, 3, 4}, titles=self.TITLES, job=replace(hsin, card='基础伤害强化'),
+                                       auto=True, cards=self.S18, last='基础伤害强化')[1], [x3, '确认'])
+        self.assertIn('这次照样带「基础伤害强化」', self.logs)
         self.assertEqual(self.run_buff('谐度破坏强化', {1, 2, 3, 4}, titles=self.TITLES, job=hsin, auto=True,
                                        cards=self.S18)[1], [x4, '确认'])
         # 这期的卡没存说明: 照主C体系
@@ -535,7 +563,8 @@ def model_task(auto, rehearsal=False, sub=MATRIX_SINGULARITY):
         CONFIG_RETRY=MatrixTask.CONFIG_RETRY, CONFIG_REHEARSAL=MatrixTask.CONFIG_REHEARSAL,
         CONFIG_RESIST=MatrixTask.CONFIG_RESIST, log_info=lambda message: reads.append(('log', message)),
         read_season=lambda: reads.append('season') or season, read_boosts_once=lambda: reads.append('boosts'),
-        read_progress=lambda info: reads.append('progress') or Progress(2, 1, 0.5), templates_for=lambda members: ())
+        read_progress=lambda info: reads.append('progress') or Progress(2, 1, 0.5), templates_for=lambda members: (),
+        code_of=lambda entry: '')
     return bind(task, 'reads_model', 'retry_limit', 'check_progress', 'finish_pending', 'flush_pending'), reads
 
 
@@ -571,13 +600,14 @@ class ModelStyleTest(unittest.TestCase):
                                'Verina': {'chain': 6}})
         season = Season(enemies=(Enemy('怪'),))
         task = bind(SimpleNamespace(season=season, roster=roster, buff_title='通用强化', modes_now={}, fallen=False,
-                                    templates_for=lambda members: ()), 'modes_in_use', 'fight_record')
+                                    templates_for=lambda members: (), fight_code='abc'), 'modes_in_use', 'fight_record')
         for members, chain, chains in ((('Iuno', 'ShoreKeeper', 'Augusta'), 2, {'Augusta': 2, 'ShoreKeeper': 2}),
                                        (('Verina', 'Iuno', 'Augusta'), 2, {'Augusta': 2}),
                                        (('Verina', 'Iuno', 'Zani'), 0, {})):
             record = task.fight_record(MatrixJob(MATRIX_SINGULARITY, 1, team(*members)),
                                        MatrixResult(8301, 20000, 1, 2, 5), Progress(1, 0, 1.0))
             self.assertEqual((record.chain, record.chains, record.points), (chain, chains, 8301))
+            self.assertEqual(record.code, 'abc')  # 这局用的代码的指纹
 
         old = FightRecord('期', ('Iuno', 'ShoreKeeper', 'Augusta'), Progress(1, 0, 1.0), 8301, chain=1)
         task, _reads = model_task(auto=True)
@@ -1021,9 +1051,10 @@ class ArenaTest(unittest.TestCase):
     RESULT_TEXTS = [text('队伍得分', y=0.2), text('6264', y=0.25), text('当前总积分', y=0.3), text('182814', y=0.35)]
 
     def fight(self, arena, walked=True, result_page=True, deaths=(), menu=True, total_before=None, over=False,
-              in_arena=True):
+              in_arena=True, started=True):
         """deaths: 每一局打的时候倒的人(None = 没倒), 按局的顺序; menu: 场内 esc 菜单里点不点得到「重新挑战」;
-        total_before: 开打前编队页的总积分; over: 发现倒人时已经出结算页了; in_arena: 没重开成以后还在不在场内。"""
+        total_before: 开打前编队页的总积分; over: 发现倒人时已经出结算页了; in_arena: 没重开成以后还在不在场内;
+        started: 按了 F 挑战开没开起来(press_start)。"""
         calls = []
         deaths = iter(deaths)
         task = SimpleNamespace(
@@ -1035,7 +1066,8 @@ class ArenaTest(unittest.TestCase):
             wait_result=lambda: Page(PAGE_RESULT) if result_page else None, next_frame=lambda: None,
             read_page=lambda: Page(PAGE_RESULT if over else PAGE_WORLD), in_team=lambda: (in_arena, 0, 3),
             ocr=lambda *args, **kwargs: list(self.RESULT_TEXTS), total_before=total_before, slot_record=0,
-            retrying=False, died=None, restarts=0, restart_off=False, lock_first_target=lambda: calls.append('锁怪'))
+            retrying=False, died=None, restarts=0, restart_off=False, lock_first_target=lambda: calls.append('锁怪'),
+            press_start=lambda: calls.append('f') or (1000.0 if started else None))
 
         def combat_loop():
             calls.append('打')
@@ -1047,8 +1079,8 @@ class ArenaTest(unittest.TestCase):
             calls.append('重开')
             return menu
 
-        def noted(t, pressed=True):
-            calls.append('记成按了 F' if pressed else '记成开打(没按 F)')
+        def noted(t, now=None, pressed=True):
+            calls.append(f'记成 {now:.0f} 按了 F' if pressed else '记成开打(没按 F)')
 
         task.combat_loop, task.restart_fight = combat_loop, restart_fight
         bind(task, 'start_round', 'wait_before_start', 'restart_due', 'read_result', 'check_score')
@@ -1061,7 +1093,7 @@ class ArenaTest(unittest.TestCase):
         result, calls = self.fight(ARENA_MARKER)
         self.assertEqual((result.team_score, result.total), (6264, 182814))
         # 站到开战标记上先等 5 秒再按 F(12-15 用户要的); 结算页总积分读两次一样才算(中间隔 0.3 秒)
-        self.assertEqual(calls, ['走过去', ('等', PRE_FIGHT_WAIT), 'f', '记成按了 F', '开战', '锁怪', '打',
+        self.assertEqual(calls, ['走过去', ('等', PRE_FIGHT_WAIT), 'f', '记成 1000 按了 F', '开战', '锁怪', '打',
                                  ('等', RESULT_READ_INTERVAL)])
         self.assertEqual(PRE_FIGHT_WAIT, 5)
         result, calls = self.fight(ARENA_RUNNING)
@@ -1070,6 +1102,9 @@ class ArenaTest(unittest.TestCase):
         self.assertEqual(self.fight(None), ('没进场或没找到开战标记', ['3_no_marker']))
         self.assertEqual(self.fight(ARENA_MARKER, walked=False)[0], '走不到开战标记')
         self.assertEqual(self.fight(ARENA_MARKER, result_page=False)[0], '没认出结算页')
+        # 按了几次 F 挑战都没开始: 不对着空气打, 截图、报原因
+        self.assertEqual(self.fight(ARENA_MARKER, started=False),
+                         ('按了 F 挑战没开始', ['走过去', ('等', PRE_FIGHT_WAIT), 'f', '3_not_started']))
 
     def test_fight_once_checks_the_score(self):
         """12-15 釉瑚队: 结算页读到 1373、总积分 5394, 开打前 5021 → 交出去的是 373; 开打前没读到就照读到的。"""
@@ -1080,7 +1115,7 @@ class ArenaTest(unittest.TestCase):
 
     def test_restart_when_someone_falls(self):
         """有人倒了直接重开(场内 esc 菜单「重新挑战」), 重开以后照样走过去、等 5 秒、按 F。"""
-        round_ = ['走过去', ('等', PRE_FIGHT_WAIT), 'f', '记成按了 F', '开战', '锁怪', '打']
+        round_ = ['走过去', ('等', PRE_FIGHT_WAIT), 'f', '记成 1000 按了 F', '开战', '锁怪', '打']
         result, calls = self.fight(ARENA_MARKER, deaths=('丹瑾',))
         self.assertEqual(result.team_score, 6264)
         self.assertEqual(calls, round_ + ['重开'] + round_ + [('等', RESULT_READ_INTERVAL)])
@@ -1123,6 +1158,141 @@ class ArenaTest(unittest.TestCase):
         self.assertEqual(self.wait_result([0.0], []), (Page(PAGE_RESULT), []))  # 计时到 0: 不接着打
         # 接着打的时候有人倒了: 不等结算, 回去重开
         self.assertEqual(self.wait_result([100.0, None], [True, False], died='丹瑾'), (None, ['开战', '打']))
+
+
+class StartPressTest(unittest.TestCase):
+    """按了 F 看挑战开没开起来: 开战提示(F)连着 0.4 秒没了、开战标记也没了才算(标记还在的看计时走没走);
+    3 秒还在就再按, 一共按 3 次(12-18 实机: 按了 F 没开起来, 对着空气打了一分钟)。"""
+
+    def press(self, has_f, marker=lambda now: False, timer=lambda now: None, walk=True):
+        """has_f(现在, 按过几次 F) -> 开战提示在不在。返回 (开起来那一下 F 的时刻, 记下的动作, 按了几次 F)。"""
+        clock, presses, calls = [1000.0], [0], []
+
+        def send_key(key):
+            calls.append(key)
+            presses[0] += 1
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        task = SimpleNamespace(
+            next_frame=lambda: advance(0.05), sleep=advance, log_info=calls.append, send_key=send_key,
+            find_f_with_text=lambda: has_f(clock[0], presses[0]), box_of_screen=lambda *args: None,
+            find_abyss_start_marker=lambda box=None: marker(clock[0]),
+            get_abyss_remaining_time=lambda force=False: timer(clock[0]), find_start_marker=None,
+            walk_to_box=lambda *args, **kwargs: calls.append('走过去') or walk)
+        bind(task, 'press_start', 'start_confirmed')
+        with mock.patch('src.task.MatrixTask.time', SimpleNamespace(time=lambda: clock[0])):
+            pressed = task.press_start()
+        return pressed, calls, presses[0]
+
+    def test_started(self):
+        self.assertEqual(self.press(lambda now, presses: presses == 0), (1000.0, ['f'], 1))
+
+    def test_press_again(self):
+        pressed, calls, presses = self.press(lambda now, presses: presses < 2)
+        self.assertEqual(presses, 2)
+        self.assertEqual(calls, ['f', '按了 F 挑战没开始(开战提示还在), 再按一次 F(第 2 次)', 'f'])
+        self.assertGreater(pressed, 1000.0 + START_CHECK_TIME)  # F 之后等待从开起来的那一下算
+        self.assertEqual(self.press(lambda now, presses: True)[::2], (None, START_PRESSES))
+
+    def test_flicker_is_not_a_start(self):
+        """提示一两帧没认出又回来了: 不算, 接着按; 连着没了 0.4 秒才算。"""
+        flicker = lambda now, presses: presses == 0 or not 1000.2 <= now < 1000.3
+        self.assertEqual(self.press(flicker)[::2], (None, START_PRESSES))
+        self.assertEqual(self.press(lambda now, presses: presses == 0 or now >= 1001.0)[::2], (1000.0, 1))
+
+    def test_marker_still_there(self):
+        """提示没了、开战标记还在: 走开了, 先走回去再按; 标记在但计时在往下走也算开起来了。"""
+        pressed, calls, presses = self.press(lambda now, presses: presses == 0, marker=lambda now: True)
+        self.assertEqual((pressed, presses, calls.count('走过去')), (None, START_PRESSES, START_PRESSES - 1))
+        self.assertEqual(self.press(lambda now, presses: presses == 0, marker=lambda now: True, walk=False)[::2],
+                         (None, 1))
+        counting = self.press(lambda now, presses: presses == 0, marker=lambda now: True,
+                              timer=lambda now: 300 - (now - 1000))
+        self.assertEqual(counting, (1000.0, ['f'], 1))
+
+
+class SwitchWatchTest(unittest.TestCase):
+    """持宏队伍切人不走框架(切不上只打一句警告接着按): 任务看号码键和队伍 HUD, 一个人切了两回以上、
+    从第一回算起 10 秒一直没切过去、游戏没让切(HUD 在、停在别人身上): 当他倒了; 还能重开就让队伍代码停下。"""
+
+    def make(self, restarts=0, thread=None):
+        task = object.__new__(MatrixTask)
+        task.chars = [FakeChar(0, 'healer'), FakeChar(1, 'sub'), FakeChar(2, 'main')]
+        task.fallen, task.died, task.restarts, task.restart_off = set(), None, restarts, False
+        task.switch_tries, task.switch_watch = {}, True
+        task.switch_thread = thread or threading.current_thread()
+        task.logs = []
+        task.log_info = task.logs.append
+        return task
+
+    @staticmethod
+    def burst(task, index, start, seconds=2.5, current=2):
+        """切 index 一回(MacroKit 每 0.03 秒按一下号码键、每帧看一眼 HUD), 一直停在 current 上。"""
+        now = start
+        while now < start + seconds:
+            task.note_switch_key(index, now)
+            task.check_switches(current, now + 0.02)
+            now += 0.1
+
+    def test_two_failed_bursts(self):
+        task = self.make()
+        self.burst(task, 0, 0.0)
+        self.assertEqual((task.fallen, task.died), (set(), None))  # 切不上一回: 演出卡住也会
+        with self.assertRaises(NotInCombatException):
+            self.burst(task, 0, 8.0)
+        self.assertEqual((task.fallen, task.died), ({0}, '卜灵'))
+        self.assertEqual(task.logs, ['切不到卜灵(切了 2 回、10 秒没切过去, 多半倒了)'])
+
+    def test_close_bursts(self):
+        """两回切不上隔得很近(怪的时缓、大招演出): 不到 10 秒不算。"""
+        task = self.make()
+        self.burst(task, 0, 0.0)
+        self.burst(task, 0, 4.0)
+        self.assertEqual((task.fallen, task.died), (set(), None))
+
+    def test_switched_in_between(self):
+        task = self.make()
+        self.burst(task, 0, 0.0)
+        task.note_switch_key(0, 5.0)
+        task.check_switches(0, 5.1)  # 这回切过去了
+        self.burst(task, 0, 8.0)
+        self.assertEqual((task.fallen, task.died), (set(), None))
+
+    def test_hud_hidden_is_no_evidence(self):
+        """切的时候 HUD 整个不在(大招演出): 看不出游戏没让切, 不算。"""
+        task = self.make()
+        for start in (0.0, 8.0, 16.0):
+            for step in range(25):
+                task.note_switch_key(0, start + step * 0.1)
+        task.check_switches(2, 30.0)
+        self.assertEqual((task.fallen, task.died), (set(), None))
+
+    def test_no_restart_left(self):
+        """重开满了: 记下倒了, 不停下(接着打完这一局)。"""
+        task = self.make(restarts=RESTART_LIMIT)
+        self.burst(task, 0, 0.0)
+        self.burst(task, 0, 8.0)
+        self.assertEqual((task.fallen, task.died), ({0}, '卜灵'))
+        task = self.make(thread=threading.Thread())  # 不是打的那个线程: 不在它上面停
+        self.burst(task, 0, 0.0)
+        self.burst(task, 0, 8.0)
+        self.assertEqual(task.died, '卜灵')
+
+    def test_watches_keys_and_hud(self):
+        """号码键、队伍 HUD 谁按的谁读的都算; 只在打的时候看。"""
+        task = self.make()
+        with mock.patch.object(BaseCombatTask, 'send_key', return_value=None), \
+                mock.patch.object(BaseWWTask, 'in_team', return_value=(True, 2, 3)):
+            task.send_key(1)
+            task.send_key('e')
+            self.assertEqual(list(task.switch_tries), [0])
+            self.assertEqual(task.in_team(), (True, 2, 3))
+            self.assertTrue(task.switch_tries[0].refused)
+            task.switch_watch = False
+            task.send_key('2')
+            self.assertNotIn(1, task.switch_tries)
 
 
 class SelectMembersTest(unittest.TestCase):
@@ -1510,6 +1680,30 @@ class RetryRuleTest(unittest.TestCase):
         self.assertEqual(next_try([blind], 4, self.UNIT), RETRY_SAME)
         self.assertIsNone(next_try([blind, blind], 4, self.UNIT))  # 没有估分不换队
 
+    def test_judged_on_the_best(self):
+        """已经有一次打得不差: 后来再打的(打得不差再打的、比卡的)打差了也不重打, 覆盖框留的是好的那次。"""
+        A = frozenset('a')
+        self.assertIsNone(next_try([Attempt(A, 9000, 10000), Attempt(A, 3000, 10000)], 4, self.UNIT))
+        self.assertEqual(next_try([Attempt(A, 3000, 10000), Attempt(A, 2000, 10000)], 4, self.UNIT), RETRY_SWAP)
+
+    def test_retry_gain(self):
+        """再打一局估多拿多少分: 打得和估的一样、一局浮动两成, 大约多拿记录的一成三; 打得越多越拿得准(少),
+        浮动越大越多, 记录比这队平常高得多就几乎没有; 只有估分、只有打过的分也能算。"""
+        once = retry_gain(10000, [10000], 10000, 0.2)
+        self.assertAlmostEqual(once, 1261, delta=15)
+        self.assertLess(retry_gain(10000, [10000, 10000, 10000], 10000, 0.2), once)
+        self.assertGreater(retry_gain(10000, [10000], 10000, 0.3), once)
+        self.assertLess(retry_gain(10000, [10000, 6000], 10000, 0.2), once)  # 另一次打得少: 这队平常没那么高
+        self.assertLess(retry_gain(10000, [16000], 16000, 0.2), 0.08 * 16000)  # 模型估得低: 往低里拉一点
+        self.assertLess(retry_gain(5000, [5000], 20000, 0.2), 10)
+        self.assertGreater(retry_gain(None, [10000], 10000, 0.2), 0)
+        self.assertGreater(retry_gain(10000, [], 10000, 0.2), 0)
+        self.assertEqual(retry_gain(None, [], 10000, 0.2), 0)
+        self.assertEqual(retry_gain(10000, [10000], 0, 0.2), 0)
+        # 12-18 实机: 同一个位置重打的浮动只有 0.03 左右, 打过一次就差不多听打出来的: 只有记录的 1.7% 上下
+        self.assertAlmostEqual(retry_gain(30000, [30000], 30000, 0.03), 520, delta=10)
+        self.assertLess(retry_gain(60000, [30000], 30000, 0.03), 700)  # 模型估高一倍也只多一点
+
     def test_restarts_count_as_tries(self):
         """局里倒人重开过还打差了: 这队已经算打过两次, 直接换队, 不再原队重打。"""
         A = frozenset('a')
@@ -1532,9 +1726,11 @@ class ImproveSlotTest(unittest.TestCase):
     """一个位置打差了: 结算页「返回」回来重打, 之后从主页「重新挑战」进来, 每次覆盖框留分高的; 最后在下一队的编队页。"""
 
     def make(self, first, outcomes, expected=10000.0, limit=4, back=True, swap=None, fallen=False, restarts=0,
-             ranking=(), card='', tried=()):
-        """ranking: 第一次选卡时按伤害构成排的 [(卡名, 倍数)]; card: 第一次带的; tried: 学习记录里这队这期带过的卡。"""
+             ranking=(), card='', tried=(), luck=0, spread=0.2):
+        """ranking: 第一次选卡时按伤害构成排的 [(卡名, 倍数)]; card: 第一次带的; tried: 学习记录里这队这期带过的卡;
+        luck: 打得不差再打一局至少要估多拿多少分(0 = 不这么打); spread: 学到的这队同一个位置重打的浮动。"""
         calls = []
+        self.logs = []
         outcomes = iter(outcomes)
         jobs = {'A': MatrixJob(MATRIX_SINGULARITY, 5, FIRE), 'B': MatrixJob(MATRIX_SINGULARITY, 5, ICE)}
 
@@ -1552,6 +1748,11 @@ class ImproveSlotTest(unittest.TestCase):
             score = next(outcomes)
             return None if score is None else MatrixResult(score, 50000 + score, 1, 2, 5)
 
+        def setup(job, slot):  # 编队、选卡: 指定了卡就带它(MatrixTask.set_buff 记进 buff_title)
+            calls.append(('编', job.team_label) + ((job.card,) if job.card else ()))
+            task.buff_title = job.card or task.buff_title
+            return job
+
         def settle(job, result, slot):
             keep = result.team_score > slot.best_score
             calls.append(('留', result.team_score if keep else slot.best_score))
@@ -1562,18 +1763,19 @@ class ImproveSlotTest(unittest.TestCase):
         task = SimpleNamespace(
             start_progress=Progress(1, 0, 1.0),
             slot_info=None, total_before=50000, results=[('奇点扩张 第 5 队', '', '打完', '')], restarts=restarts,
-            fallen={1} if fallen else set(), retrying=False, result_skipped=None, log_info=lambda message: None,
+            fallen={1} if fallen else set(), retrying=False, result_skipped=None, log_info=self.logs.append,
             retry_limit=lambda: limit, expected_points=lambda job, start, card=None: expected, retry_target=target,
+            luck_threshold=lambda: luck, code_of=lambda entry: '',
             back_to_slot=back_to_slot, read_page=lambda: Page(PAGE_RESULT),
-            setup_retry=lambda job, slot: calls.append(('编', job.team_label) + ((job.card,) if job.card else ())) or job,
+            setup_retry=setup,
             fight_team=fight_team, card_ranking=list(ranking), buff_title=card, templates_for=lambda order: (),
             season=SimpleNamespace(full_points=lambda round_, chest=False: 4680.0, key='这期'),
             store=SimpleNamespace(records=[FightRecord('这期', FIRE.members, Progress(1, 0, 1.0), 5000, buff=title)
-                                           for title in tried]),
+                                           for title in tried], replay_spread=lambda key=None: spread),
             fallen_names=lambda: [], settle_retry=settle, capture=lambda tag: None,
             note_slot=lambda slot: calls.append(('定', slot.best_score, len(slot.attempts))),
             leave_slot=lambda slot: calls.append('去下一队') or True)
-        bind(task, 'retry_reason', 'fight_notes', 'card_retry')
+        bind(task, 'retry_reason', 'fight_notes', 'card_retry', 'luck_retry')
         ok = MatrixTask.improve_slot(task, jobs['A'], MatrixResult(first, 50000 + first, 1, 2, 5), 5)
         return ok, calls, task
 
@@ -1632,6 +1834,46 @@ class ImproveSlotTest(unittest.TestCase):
             ok, calls, _ = self.make(first, [], **kwargs)
             self.assertEqual((ok, calls), (True, []), kwargs)
 
+    def test_luck_retry(self):
+        """打得不差的强队: 估同一队带同一张卡再打一局能多拿的分够门槛就再打, 留分高的; 打满上限不再打。"""
+        A = FIRE_LABEL
+        ok, calls, task = self.make(30000, [33000], expected=30000.0, limit=1, luck=1000, card='通用强化')
+        self.assertEqual(calls, [('回', '返回'), ('编', A, '通用强化'), ('打', A), ('留', 33000), ('定', 33000, 2),
+                                 '去下一队'])
+        self.assertEqual((ok, task.result_skipped), (True, SKIPPED_NEXT))
+        self.assertTrue(any('估同一队再打一局能多拿' in line for line in self.logs))
+        ok, calls, _ = self.make(30000, [26000, 31000], expected=30000.0, limit=2, luck=1000)  # 打低了不亏, 接着打
+        self.assertEqual(calls[-3:], [('留', 31000), ('定', 31000, 3), '去下一队'])
+
+    def test_no_luck_retry(self):
+        for first, kwargs in ((30000, dict(expected=30000.0, luck=5000)),  # 估多拿的不够门槛
+                              (3000, dict(expected=3000.0, luck=1000)),  # 弱队: 再打也多拿不了多少
+                              (30000, dict(expected=30000.0, luck=1000, spread=0.05)),  # 这队每局都差不多
+                              (30000, dict(expected=30000.0, luck=0))):  # 不这么打
+            ok, calls, _ = self.make(first, [], **kwargs)
+            self.assertEqual((ok, calls), (True, []), kwargs)
+        self.make(30000, [], expected=30000.0, luck=5000)
+        self.assertTrue(any('不到 5000' in line for line in self.logs))
+
+    def test_luck_skips_broken(self):
+        """打得不差再打的那局打崩了(不到最好那局的 85%): 不拿它估这队平常打多少, 照样估、够门槛接着打。"""
+        A = FIRE_LABEL
+        ok, calls, _ = self.make(30000, [20000, 30500], expected=30000.0, limit=3, luck=800, spread=0.05,
+                                 card='通用强化')
+        self.assertEqual(calls, [('回', '返回'), ('编', A, '通用强化'), ('打', A), ('留', 30000),
+                                 ('回', '重新挑战'), ('编', A, '通用强化'), ('打', A), ('留', 30500),
+                                 ('定', 30500, 3), '去下一队'])
+
+    def test_luck_after_swap(self):
+        """换上的队打得不差: 再打的是分最高的那队(不是第一个); 比过卡、打得不差再打过的位置不再比卡。"""
+        B = ICE_LABEL
+        ok, calls, _ = self.make(3000, [3500, 11000, 12500], swap='B', limit=3, luck=1000)
+        self.assertEqual(calls[-7:], [('留', 11000), ('回', '重新挑战'), ('编', B), ('打', B), ('留', 12500),
+                                      ('定', 12500, 4), '去下一队'])
+        ok, calls, _ = self.make(9000, [9800, 9900], ranking=self.CLOSE, card='通用强化', limit=2, luck=500)
+        self.assertEqual([call for call in calls if call[0] == '编'],
+                         [('编', FIRE_LABEL, '异常效应强化'), ('编', FIRE_LABEL, '异常效应强化')])
+
     def test_problems(self):
         ok, calls, task = self.make(3000, [], back=False)  # 回不去、还在结算页: 照常点下一队伍
         self.assertEqual((ok, calls, task.result_skipped), (True, [('回', '返回')], None))
@@ -1684,7 +1926,7 @@ class RetryStepsTest(unittest.TestCase):
                                sub=MATRIX_SINGULARITY,
                                CONFIG_RESIST=MatrixTask.CONFIG_RESIST, templates_for=lambda members: set(), pools=None,
                                rover_form=None, remaining_teams=lambda index: None, log_info=lambda message: None,
-                               expected_points=lambda job, start: 12000.0)
+                               expected_points=lambda job, start: 12000.0, code_of=lambda entry: '')
         slot = self.slot()
         with mock.patch('src.task.MatrixTask.choose_team', choose), \
                 mock.patch('src.task.MatrixTask.lead_of', lambda members, roster=None, rover_form=None: members[0]):
@@ -1777,11 +2019,11 @@ class RetryStepsTest(unittest.TestCase):
             task = bind(SimpleNamespace(name='自动矩阵', info_set=lambda *args: None, read_left_panel=lambda: panel,
                                         check_circles=lambda job: (True, ''),
                                         set_modes=lambda job: steps.append('模态') or (True, ''),
-                                        set_buff=lambda job: steps.append('增幅') or (True, '')),
+                                        set_buff=lambda job, retry=False: steps.append(('增幅', retry)) or (True, '')),
                         'setup_retry')
             slot = self.slot(score=2787)
             self.assertIs(task.setup_retry(slot.best_job, slot), slot.best_job)
-            self.assertEqual(steps, ['模态', '增幅'])  # 原队重打也再核对一遍模态
+            self.assertEqual(steps, ['模态', ('增幅', True)])  # 原队重打也再核对一遍模态
             return task.total_before, task.slot_record
 
         self.assertEqual(run((16662, 2787)), (16662, 2787))

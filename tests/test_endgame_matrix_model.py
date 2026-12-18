@@ -386,6 +386,88 @@ class LearnTest(unittest.TestCase):
         self.assertLess(weights[0], 0.01)
         self.assertAlmostEqual(weights[1], 1.0, places=3)
 
+    def test_marked_records(self):
+        """手打的(12-14 的种子)学实力只算 MANUAL_WEIGHT; 标了 skip 的(那局代码出了毛病)不学实力, 解分值照用;
+        存盘读回来标记还在。"""
+        season = Season(enemies=ENEMIES)
+        team = ('Changli', 'Lupa', 'Brant')
+        auto = FightRecord(season.key, team, P(1, 0, 1.0), 9000, end=P(1, 2, 0.5), time=time.time())
+        manual = FightRecord(season.key, team, P(1, 0, 1.0), 9000, time=time.time(), source=mm.RECORD_MANUAL)
+        broken = FightRecord(season.key, team, P(1, 0, 1.0), 2000, end=P(1, 0, 0.6), time=time.time(),
+                             skip='启动轴被跳过', code='abc')
+        store = MatrixStore([season], [auto, manual, broken])
+        weights = {id(record): weight for record, _strength, _prior, weight in store.observed()}
+        self.assertEqual(set(weights), {id(auto), id(manual)})
+        self.assertAlmostEqual(weights[id(manual)], mm.MANUAL_WEIGHT * weights[id(auto)], places=6)
+        store.solve_points(season)
+        both = dict(season.points)
+        season.points.clear()
+        MatrixStore([season], [auto]).solve_points(season)
+        self.assertNotEqual(both, season.points)  # 标了 skip 的那局还拿来解每只怪的分值
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'learn.json'
+            MatrixStore([season], [auto, manual, broken], path=path).save()
+            again = MatrixStore.load(path).records
+        self.assertEqual([(record.source, record.skip, record.code) for record in again],
+                         [('', '', ''), (mm.RECORD_MANUAL, '', ''), ('', '启动轴被跳过', 'abc')])
+
+    def test_old_code_weighs_less(self):
+        """打的时候的代码和现在要用的不一样(换了轴、改过代码): 学这队的实力时那几条降权; 不知道代码的不分。"""
+        self.assertEqual(mm.code_weight('a', 'a'), 1.0)
+        self.assertEqual(mm.code_weight('', 'a'), 1.0)
+        self.assertEqual(mm.code_weight('a', None), 1.0)
+        self.assertEqual(mm.code_weight('a', 'b'), mm.OLD_CODE_WEIGHT)
+        season = Season(enemies=ENEMIES)
+        team = ('Cartethyia', 'Ciaccona', 'Rover')
+        store = MatrixStore([season], [
+            FightRecord(season.key, team, P(2, 3, 1.0), 3433, rover_form=Elements.WIND, time=time.time(), code='old'),
+            FightRecord(season.key, team, P(2, 3, 1.0), 12024, rover_form=Elements.WIND, time=time.time(), code='new')])
+        new = store.profile(team, rover_form=Elements.WIND, code='new').strength
+        unknown = store.profile(team, rover_form=Elements.WIND).strength
+        old = store.profile(team, rover_form=Elements.WIND, code='old').strength
+        self.assertGreater(new, unknown)
+        self.assertGreater(unknown, old)
+
+    def test_replay_spread(self):
+        """同一队同一张卡在同一个位置重打的浮动: 没重打过 = 默认; 只拿同一个开打位置、同一张卡、同一份代码的几局比;
+        打崩的、手打的、标了 skip 的不算; 给了队就往这队自己的收。"""
+        season = Season(enemies=ENEMIES)
+        team, other = ('Changli', 'Lupa', 'Brant'), ('Hsin', 'Suoming', 'Lily')
+        key = mm.profile_key(team)
+
+        def records(*points, members=team, start=P(1, 0, 1.0), **kwargs):
+            return [FightRecord(season.key, members, start, value, time=time.time(), **kwargs) for value in points]
+
+        def spread(*groups, key=None):
+            return MatrixStore([season], [record for group in groups for record in group]).replay_spread(key)
+
+        self.assertAlmostEqual(spread(), mm.REPLAY_SPREAD)
+        self.assertAlmostEqual(spread(records(9000), key=key), mm.REPLAY_SPREAD)  # 只打了一局
+        self.assertLess(spread(records(30000, 30300, 29800, 30100, 29900), key=key), mm.REPLAY_SPREAD)
+        self.assertGreater(spread(records(30000, 33000, 29000), key=key), mm.REPLAY_SPREAD)
+        # 打崩的(有人倒着、不到最好那局的 85%)不算
+        steady = spread(records(30000, 30300), key=key)
+        self.assertAlmostEqual(spread(records(30000, 30300, 12000), key=key), steady)
+        self.assertAlmostEqual(spread(records(30000, 30300) + records(30100, fallen=True), key=key), steady)
+        # 不同位置、不同卡、不同代码打的不放在一起比
+        apart = (records(30000) + records(24000, start=P(1, 1, 0.5)) + records(27000, buff='基础伤害强化')
+                 + records(26000, code='old'))
+        self.assertAlmostEqual(spread(apart, key=key), mm.REPLAY_SPREAD)
+        for marks in ({'source': mm.RECORD_MANUAL}, {'skip': '坏了'}):
+            self.assertAlmostEqual(spread(records(30000, 33000, 29000, **marks), key=key), mm.REPLAY_SPREAD)
+        # 别的队重打得很稳: 全体的往小收, 这队没重打过就用全体的; 这队自己散得开, 比全体的大
+        others = records(30000, 30100, 29900, 30050, 29950, 30000, 30020, members=other)
+        self.assertLess(spread(others), mm.REPLAY_SPREAD)
+        self.assertAlmostEqual(spread(others, key=key), spread(others))
+        loose = records(30000, 33000, 29000)
+        self.assertGreater(spread(others, loose, key=key), spread(others, loose))
+
+    def test_broken(self):
+        self.assertFalse(mm.broken(30000, 30000))
+        self.assertFalse(mm.broken(26000, 30000))
+        self.assertTrue(mm.broken(25000, 30000))
+        self.assertTrue(mm.broken(30000, 30000, fallen=True))
+
     def test_prior_follows_chain_and_newness(self):
         roster = Roster(owned={'Hsin': {'chain': 6}, 'Changli': {'chain': 0}, 'Hiyuki': {'chain': 0},
                                'Augusta': {'chain': 2}})
@@ -632,6 +714,27 @@ class CardLearnTest(unittest.TestCase):
         self.assertEqual(again.keys(), fixes.keys())
         for title, value in fixes.items():
             self.assertAlmostEqual(again[title], value, places=6)
+
+    def test_manual_records_not_compared(self):
+        """手打的记录不拿来比卡(手打会重打留好的, 和自动打一局的差别不全是卡的; 12-18 回放: 种子翻了 3 队的卡);
+        换代码以前的记录比卡时降权。"""
+        season = Season(enemies=ENEMIES, cards=dict(S18_CARDS))
+        team = ('Cartethyia', 'Ciaccona', 'Rover')
+        key = mm.profile_key(team, Elements.WIND)
+
+        def record(buff, points, **kwargs):
+            return FightRecord(season.key, team, P(2, 3, 1.0), points, rover_form=Elements.WIND, buff=buff,
+                               time=time.time(), **kwargs)
+
+        store = MatrixStore([season], [record('通用强化', 13000), record('异常效应强化', 16000, source=mm.RECORD_MANUAL)],
+                            path='nul')
+        self.assertEqual(store.card_corrections(key), {})
+        store = MatrixStore([season], [record('通用强化', 13000, code='a'), record('异常效应强化', 16000, code='b')],
+                            path='nul')
+        same = store.card_corrections(key, code='a')
+        self.assertEqual(same.keys(), {'通用强化', '异常效应强化'})
+        plain = store.card_corrections(key)
+        self.assertLess(same['异常效应强化'] - same['通用强化'], plain['异常效应强化'] - plain['通用强化'])
 
     def test_mode_card_first(self):
         """双模态的队先带模态对应的那张(用户 12-16 定的: 爱弥斯聚爆 → 异常效应, 震谐 → 谐度破坏), 通用估得高一点也不换;
