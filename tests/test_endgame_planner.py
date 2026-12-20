@@ -169,6 +169,22 @@ class BestPerTeamTest(unittest.TestCase):
         [best] = best_per_team([scored['P'], scored['A']])
         self.assertEqual(best.entry.name, 'P')
 
+    def test_pools_carry_advanced_axes(self):
+        """打本当场挑队的候选另外带着能用的椰果(进阶)轴(矩阵全自动分析拿来先凹分): 同一队的几份只留最新版、分高的在前;
+        没开「允许进阶轴」就没有。挑队用的还是轮椅轴。"""
+        roster = roster_of(*ALL_OWNED, chains={'Hsin': 0, 'Lily': 0})
+        wheel = axis(HSIN, kind=KIND_WHEELCHAIR, name='W')
+        old = axis(HSIN, kind=KIND_ADVANCED, name='A', version='1.0.0', timestamp=1)
+        new = axis(HSIN, kind=KIND_ADVANCED, name='A', version='1.1.0', timestamp=2)
+        other = axis(HSIN, kind=KIND_ADVANCED, name='B', modes=frozenset({MODE_MATRIX}))
+        entries = [wheel, old, new, other, axis(AEMEATH)]
+        pools = planner.candidate_pools(entries, roster, MODE_MATRIX,
+                                        PlanOptions(allow_advanced=True, allow_generic=False))
+        self.assertEqual([(c.entry.name, c.entry.version) for c in pools.advanced], [('B', '1.0.0'), ('A', '1.1.0')])
+        self.assertEqual(next(c for c in pools.ranked if c.entry.members == HSIN).entry.name, 'W')
+        pools = planner.candidate_pools(entries, roster, MODE_MATRIX, PlanOptions(allow_generic=False))
+        self.assertEqual(pools.advanced, [])
+
     def test_picked_team_uses_its_wheelchair_axis(self):
         """只挑了人的格子、手选列表里这队的顺序: 也是轮椅轴优先。"""
         roster = roster_of(*ALL_OWNED, chains={'Hsin': 0, 'Lily': 0})

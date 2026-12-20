@@ -38,7 +38,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field, replace
 
-from src.endgame.axis_catalog import MODE_MATRIX
+from src.endgame.axis_catalog import KIND_NORMAL, KIND_WHEELCHAIR, MODE_MATRIX
 from src.endgame.characters import ELEMENT_ZH, ROVER, match_member, member_zh, team_zh
 from src.endgame.matrix_model import estimate_total, lead_of, order_candidates
 from src.endgame.planner import (
@@ -252,6 +252,9 @@ RETRY_SAME = 'same'  # 同一队在这个位置再打一次
 RETRY_SWAP = 'swap'  # 换一队在这个位置打
 RETRY_CARD = 'card'  # 同一队换一张增幅回路再打一次(两张估得差不多, 比一比; matrix_cards.close_second)
 RETRY_LUCK = 'luck'  # 打得不差的队同一队、同一张卡再打一次: 估再打一局能多拿的分(retry_gain)够设的门槛
+RETRY_COCO = 'coco'  # 椰果(进阶)轴凹分: 同一队还用椰果轴再打一次(coco_step)
+RETRY_FLOOR = 'floor'  # 椰果轴凹满了还没到轮椅轴的估分: 同一队换回轮椅(普通)轴打一次保底
+COCO_FLOORS = (KIND_WHEELCHAIR, KIND_NORMAL)  # 椰果轴凹不出来时拿来保底的轴
 RETRY_GOOD = 0.75  # 打出估分的这么多成算打得还行
 RETRY_GOOD_FALLEN = 0.9  # 有人倒了: 到估分九成才算还行
 RETRY_GAP = 0.2  # 比估分(或已有最好的)少不到这一轮一只怪满血分值的这么多成, 不值得再花一局
@@ -263,13 +266,15 @@ MODEL_SPREAD = 0.35  # 出分模型估一队的分差多少(对数标准差): 12
 @dataclass(frozen=True)
 class Attempt:
     """一个位置打的一次: 谁(frozenset)、得分、开打前模型估的分(没有模型 None)、有没有人倒、
-    这一局里有人倒了重开过几次(场内 esc 菜单的「重新挑战」, 见 MatrixTask.fight_once)、带的增幅回路。"""
+    这一局里有人倒了重开过几次(场内 esc 菜单的「重新挑战」, 见 MatrixTask.fight_once)、带的增幅回路、
+    用的哪份轴(planner.axis_id: 同一队椰果轴和轮椅轴打的分开看)。"""
     members: frozenset
     score: float
     expected: float | None = None
     fallen: bool = False
     restarts: int = 0
     card: str = ''
+    axis: str = ''
 
 
 def underperformed(attempt, unit):
@@ -323,6 +328,35 @@ def retry_gain(expected, scores, best, spread, model_spread=MODEL_SPREAD):
 def worth_trying(expected, best, unit):
     """这一局估的分比这个位置已有最好的高出够多(没有估分当值得): 才再花一局。"""
     return expected is None or expected - best >= RETRY_GAP * unit
+
+
+def coco_of(pools, candidate):
+    """挑到的队(candidate, 轮椅或普通轴)有能用的椰果(进阶)轴: 同样三个人、同一个漂泊者形态、各人模态也一样的,
+    返回分最高的那份(pools.advanced 排好了); 没有、或者挑到的本来就不是轮椅/普通轴(椰果、内置代码、凑的)返回 None。"""
+    if candidate is None or candidate.entry.kind not in COCO_FLOORS:
+        return None
+    entry = candidate.entry
+    for coco in getattr(pools, 'advanced', None) or ():
+        other = coco.entry
+        if other.team_key == entry.team_key and other.rover_form == entry.rover_form \
+                and other.play_modes == entry.play_modes:
+            return coco
+    return None
+
+
+def coco_step(attempts, floor_expected, limit, extra):
+    """椰果轴凹分(12-20 用户: 部分队伍的椰果轴也可以凹几次, 凹出来就是赚了, 凹不出来再用轮椅轴保一下下限)。
+    这个位置到现在都是用椰果轴打的(attempts, 按顺序): 最好那次到了轮椅轴从这开打的估分(floor_expected)就是凹出来了,
+    返回 None(不用保底, 往下照打得差不差的规矩); 没到: 凹的次数(局里倒人重开也算一次)不到 limit、再凹一次也还留得出
+    保底那局 → RETRY_COCO, 不然 RETRY_FLOOR。估不出轮椅轴的分当没到。extra = 这个位置最多多打几次, 打满了 None。"""
+    if not attempts or len(attempts) - 1 >= extra:
+        return None
+    if floor_expected is not None and max(attempt.score for attempt in attempts) >= floor_expected:
+        return None
+    tries = sum(1 + attempt.restarts for attempt in attempts)
+    if tries < limit and len(attempts) + 1 <= extra:
+        return RETRY_COCO
+    return RETRY_FLOOR
 
 
 def refund(fatigue, members):
@@ -478,6 +512,7 @@ class MatrixJob:
     native: bool = False  # 用户选了「原代码」, 队是程序在内置代码的队里挑的
     notes: tuple = ()
     card: str = ''  # 这次一定带这张增幅回路(重打比卡时), '' = 照平常的选法
+    floor: object = None  # 用椰果轴凹分时, 凹不出来保底用的轮椅(普通)轴 planner.Candidate; None = 不是在凹
 
     @property
     def entry(self):

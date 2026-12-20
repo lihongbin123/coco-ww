@@ -1234,6 +1234,8 @@ class Pools:
     notes: dict = field(default_factory=dict)
     roster: object = None  # 凑数用(剩下的人凑一队)
     options: object = None
+    # 能用的椰果(进阶)轴(每份最新版, 分高的在前; 没开「允许进阶轴」就没有): 矩阵全自动分析拿来先凹分、轮椅轴保底
+    advanced: list = field(default_factory=list)
 
 
 def candidate_pools(entries, roster, mode, options=None):
@@ -1241,7 +1243,11 @@ def candidate_pools(entries, roster, mode, options=None):
     options = options or PlanOptions()
     ranked, _excluded, choices, natives = _prepare(entries, roster, mode, options)
     manual, notes = _manual_choices(options, choices, roster, mode)
-    return Pools(ranked=ranked, natives=natives, manual=manual, notes=notes, roster=roster, options=options)
+    advanced = sorted((candidate for candidate in choices
+                       if candidate.entry.kind == KIND_ADVANCED and not candidate.superseded),
+                      key=_rank_key, reverse=True)
+    return Pools(ranked=ranked, natives=natives, manual=manual, notes=notes, roster=roster, options=options,
+                 advanced=advanced)
 
 
 def wastes_levels(options=None):
