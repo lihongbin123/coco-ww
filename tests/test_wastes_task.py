@@ -18,8 +18,9 @@ from src.endgame import wastes_tokens as tokens  # noqa: E402
 from src.endgame.planner import WASTES_LOWER, PlanOptions  # noqa: E402
 from src.task.BaseCombatTask import CharDeadException, NotInCombatException  # noqa: E402
 from src.task.TowerTask import TowerTask  # noqa: E402
-from src.task.WastesTask import WastesTask  # noqa: E402
-from src.task.arena_common import FAILED_SWITCH  # noqa: E402
+from src.endgame.tower_run import PAGE_WORLD, Page  # noqa: E402
+from src.task.WastesTask import WastesTask, exit_button  # noqa: E402
+from src.task.arena_common import FAILED_SWITCH, StartCheck  # noqa: E402
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'wastes_pages_2560x1440.json')
 with open(DATA, encoding='utf-8') as f:
@@ -267,8 +268,8 @@ class FightStartTest(unittest.TestCase):
         task = SimpleNamespace(
             name='自动海墟', info_set=lambda *args: None, log_info=lambda *args: None, click_start=lambda: True,
             reset_combat_state=lambda *args: None, reset_fallen=lambda: calls.append('reset'),
-            wait_arena_or_result=lambda: next(states), walk_to_box=lambda *args, **kwargs: True,
-            find_start_marker=None, find_f_with_text=None, load_chars=lambda: True, chars=[],
+            wait_arena_or_result=lambda: next(states), walk_to_marker=lambda *args, **kwargs: True,
+            load_chars=lambda: True, chars=[],
             press_start=lambda: calls.append('F') or pressed_at, capture=lambda tag, always=False: calls.append(tag),
             force_abyss_combat=lambda: None, lock_first_target=lambda: None, combat_loop=lambda: calls.append('打'))
         bind(task, WastesTask, 'fight_level')
@@ -311,6 +312,146 @@ class FightStartTest(unittest.TestCase):
             return outcome, calls, noted
         self.assertEqual(fight(None), ('按了 F 挑战没开始', ['reset', 'F', 'middle4_not_started'], []))
         self.assertEqual(fight(1000.0), ('结果', ['reset', 'F', '打'], [1000.0]))
+
+
+class WalkToMarkerTest(unittest.TestCase):
+    """走到标记跟前(StartCheck.walk_to_marker)。标记位置是 12-21 两段录屏逐帧量的(2560x1440 的比例)。"""
+
+    def walk(self, timeline, time_out=30):
+        """timeline: [(从第几秒起, 标记中心 (x, y) 或 None, 出没出 F)], 一帧 0.1 秒。返回 (结果, [(第几秒, ±键)])。"""
+        clock, keys = [0.0], []
+
+        def now():
+            return [item for item in timeline if item[0] <= clock[0]][-1]
+
+        def marker():
+            point = now()[1]
+            return point and SimpleNamespace(center=lambda: (point[0] * 2560, point[1] * 1440))
+
+        task = SimpleNamespace(
+            next_frame=lambda: clock.__setitem__(0, round(clock[0] + 0.1, 3)),
+            find_f_with_text=lambda: now()[2], find_start_marker=marker,
+            width_of_screen=lambda percent: int(percent * 2560), height_of_screen=lambda percent: int(percent * 1440),
+            send_key_down=lambda key: keys.append((clock[0], '+' + key)),
+            send_key_up=lambda key: keys.append((clock[0], '-' + key)))
+        bind(task, StartCheck, 'walk_to_marker')
+        with mock.patch('src.task.arena_common.time', SimpleNamespace(time=lambda: clock[0])):
+            return task.walk_to_marker(time_out=time_out), keys
+
+    def test_portal_behind_keeps_backing_after_camera_crosses_it(self):
+        # 12-21 无尽湍渊上半打完: 漩涡在背后(标记挂在底下), 退着走; 镜头穿过漩涡标记跳到上面, 人离 3 米, 接着退, 2 米出 F
+        outcome, keys = self.walk([(0, (0.55, 0.78), False), (1.0, (0.54, 0.33), False), (1.6, (0.54, 0.33), True)])
+        self.assertEqual((outcome, keys), (True, [(0.1, '+s'), (1.6, '-s')]))  # 框架的 walk_to_box 在 1.0 秒改 W 往回走
+
+    def test_walked_past_turns_back_facing_it(self):
+        # 退过头了(没出 F): 再退 1.5 秒后目标在前面, 按 W 正对着走回去
+        outcome, keys = self.walk([(0, (0.5, 0.78), False), (1.0, (0.5, 0.33), False), (3.0, (0.5, 0.40), True)])
+        self.assertEqual((outcome, keys), (True, [(0.1, '+s'), (2.5, '-s'), (2.5, '+w'), (3.0, '-w')]))
+
+    def test_ahead_corrects_sideways_all_the_way(self):
+        # 12-20 那回成功的: 漩涡在前面偏右, W 加 D 斜着走, 对正了撤 D
+        outcome, keys = self.walk([(0, (0.62, 0.35), False), (0.5, (0.52, 0.34), False), (1.2, (0.5, 0.33), True)])
+        self.assertEqual((outcome, keys), (True, [(0.1, '+w'), (0.1, '+d'), (0.5, '-d'), (1.2, '-w')]))
+
+    def test_side_strafes_first(self):
+        # 12-21 那回卡住以后的画面: 漩涡在左边, 标记挂在屏幕左边上(带「<」); 先只按 A, 转到前面了再按 W
+        outcome, keys = self.walk([(0, (0.20, 0.49), False), (1.0, (0.30, 0.45), False), (1.5, (0.48, 0.40), False),
+                                   (2.0, (0.5, 0.35), True)])
+        self.assertEqual((outcome, keys), (True, [(0.1, '+a'), (1.0, '+w'), (1.5, '-a'), (2.0, '-w')]))
+
+    def test_time_out_releases_keys(self):
+        self.assertEqual(self.walk([(0, None, False), (0.3, (0.5, 0.33), False)], time_out=2),
+                         (False, [(0.3, '+w'), (2.0, '-w')]))
+
+
+def ocr_box(text, x, y):
+    return SimpleNamespace(name=text, x=x, y=y)
+
+
+# 12-21 实机「退出确认」截图(screenshots/wastes/20261221_011913_unknown_pause_menu.png)在 coco 里跑 OCR 读到的
+EXIT_DIALOG = [ocr_box('退出确认', 595, 440),
+               ocr_box('【返回海墟】将清空当前进度并结束挑战，【重新挑战】将重新开启本轮挑', 635, 641),
+               ocr_box('返回海墟', 773, 874), ocr_box('重新挑战', 1600, 876)]
+
+
+class LeaveArenaTest(unittest.TestCase):
+    """场内没打成: esc 弹「退出确认」点「返回海墟」, 回地图重打这一层(一共 LEVEL_TRIES 次)。"""
+
+    def test_exit_button(self):
+        self.assertEqual(exit_button(EXIT_DIALOG).y, 874)
+        # 说明那行要是被拆开读出个「返回海墟」, 也点下面的按钮
+        split = EXIT_DIALOG[:1] + [ocr_box('返回海墟', 640, 641)] + EXIT_DIALOG[2:]
+        self.assertEqual(exit_button(split).y, 874)
+        self.assertEqual(exit_button(EXIT_DIALOG[2:]).y, 874)  # 标题没读到, 有「重新挑战」也认
+        self.assertIsNone(exit_button([ocr_box('返回海墟', 773, 874)]))  # 光一个「返回海墟」不算这个框
+        self.assertIsNone(exit_button(EXIT_DIALOG[:2]))  # 没读到按钮
+        self.assertIsNone(exit_button([]))
+
+    def leave(self, screens):
+        """screens: 每按一下 esc 以后屏幕上是什么: OCR 读到的字(弹了框), 'world'(游戏没理, 还在场内), 没了就是别的画面。"""
+        calls, screens, screen = [], iter(screens), {}
+
+        def press(key, after_sleep=0):
+            calls.append(key)
+            screen['now'] = next(screens, 'other')
+
+        task = SimpleNamespace(
+            send_key=press, wait_until=lambda condition, time_out=0: condition(),
+            ocr=lambda *args, **kwargs: screen['now'] if isinstance(screen['now'], list) else [],
+            in_team_and_world=lambda: screen['now'] == 'world', capture=lambda tag, always=False: calls.append(tag),
+            click_box=lambda box, after_sleep=0: calls.append(('click', box.name, box.y)),
+            log_info=lambda *args, **kwargs: None)
+        bind(task, WastesTask, 'leave_arena')
+        return task.leave_arena(), calls
+
+    def test_leave_arena(self):
+        self.assertEqual(self.leave([EXIT_DIALOG]), (True, ['esc', ('click', '返回海墟', 874)]))
+        # 12-21 实机: 刚进场按的 esc 游戏不理, 还在场内: 再按
+        self.assertEqual(self.leave(['world', EXIT_DIALOG]), (True, ['esc', 'esc', ('click', '返回海墟', 874)]))
+        self.assertEqual(self.leave([EXIT_DIALOG[:2]]), (False, ['esc', 'unknown_exit_dialog', 'esc']))  # 没读到按钮: 关掉
+        self.assertEqual(self.leave([[]]), (False, ['esc', 'unknown_exit_dialog', 'esc']))  # 弹了别的: 关掉, 不乱点
+        # 按了 3 下都还在场内: 不再按(再按弹出来的框就留在那了)
+        self.assertEqual(self.leave(['world'] * 3), (False, ['esc', 'esc', 'esc', 'unknown_exit_dialog']))
+
+    def finish(self, outcome, kind, left, retry):
+        calls = []
+        task = SimpleNamespace(
+            read_page=lambda: Page(kind), capture=lambda tag, always=False: None,
+            leave_arena=lambda: calls.append('leave') or left, back_to_map=lambda job: calls.append('map'),
+            record=lambda job, status, reason='': calls.append((status, reason)), log_info=lambda *args: None)
+        bind(task, WastesTask, 'finish_level')
+        return task.finish_level(SimpleNamespace(label='无尽湍渊', level='endless'), outcome, retry), calls
+
+    def test_finish_level(self):
+        self.assertEqual(self.finish(True, run.PAGE_DETAIL, False, True), (False, ['map', ('打完', '')]))
+        self.assertEqual(self.finish('走不到开战标记', PAGE_WORLD, True, True), (True, ['leave', 'map']))  # 重打, 不记
+        self.assertEqual(self.finish('走不到开战标记', PAGE_WORLD, True, False),  # 最后一次了
+                         (False, ['leave', 'map', ('失败', '走不到开战标记')]))
+        self.assertEqual(self.finish('走不到开战标记', PAGE_WORLD, False, True),  # 没离开场内: 重打不了
+                         (False, ['leave', 'map', ('失败', '走不到开战标记')]))
+        self.assertEqual(self.finish('没点到开始挑战', run.PAGE_DETAIL, False, True),  # 不在场内: 照旧记失败
+                         (False, ['map', ('失败', '没点到开始挑战')]))
+
+    def run_levels(self, wants_retry):
+        calls, wants_retry = [], iter(wants_retry)
+        task = SimpleNamespace(
+            name='自动海墟', info_set=lambda *args: None, log_info=lambda message, **kwargs: calls.append(message),
+            prepare_jobs=lambda: [SimpleNamespace(label='9 层', zone='gap')],
+            go_to_map=lambda zone: calls.append('map'),
+            run_level=lambda job, retry=False: calls.append(('level', retry)) or next(wants_retry),
+            report=lambda: calls.append('report'))
+        bind(task, WastesTask, 'run')
+        with mock.patch('src.task.WastesTask.WWOneTimeTask.run'):
+            task.run()
+        return calls
+
+    def test_run_retries_the_level(self):
+        self.assertEqual(self.run_levels([True, False]),
+                         ['map', ('level', True), '9 层 重打(第 2 次)', 'map', ('level', True), 'report'])
+        self.assertEqual(self.run_levels([True, True, True]),  # 最多打 3 次, 最后一次没打成就记失败
+                         ['map', ('level', True), '9 层 重打(第 2 次)', 'map', ('level', True),
+                          '9 层 重打(第 3 次)', 'map', ('level', False), 'report'])
+        self.assertEqual(self.run_levels([None]), ['map', ('level', True), 'report'])  # 打完/记了失败: 不重打
 
 
 if __name__ == '__main__':

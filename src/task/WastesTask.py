@@ -13,7 +13,9 @@
 12-09 实机看过(没开打): 索拉指南 → 冥歌海墟 → 禁忌海域 / 再生海域「前往」→ 地图(禁忌海域 1~6 层往下接再生海域
 7~11 层, 无尽湍渊单独一段, 右边箭头在三处跳)→ 点船身 → 海域详情;
 点队伍那一行出角色列表(和深塔一样点一下进队、再点拿掉; 点另一队的人会挪过来), 信物格 → 信物一览 → 选一个点「携带」。
-换队、换信物不清成绩。开打以后(进场、上下半过图换队、结算)还没实机过: 认不出的画面存到 screenshots/wastes, 停在那一层。
+换队、换信物不清成绩。开打以后(进场、上下半过图换队、结算)12-20、12-21 实机打过; 认不出的画面存到 screenshots/wastes。
+在场内没打成(走不到开战标记、按 F 没开起来…): esc 弹「退出确认」点「返回海墟」(清这次打的进度), 回地图重打这一层,
+一共打 LEVEL_TRIES 次(视角不巧这类偶尔的毛病重打一般就过了)。「重新挑战」不点。
 海域详情右下「重置」清成绩, 任何时候都不点(列表开着时那个位置是「角色详情」)。
 """
 import os
@@ -71,6 +73,12 @@ RESULT_TEXT = re.compile(r'挑战成功|挑戰成功|挑战失败|挑戰失敗|�
 RETURN_TEXT = re.compile(r'^\s*(返回|确认|確認|确定|確定|返回海墟|返回海域|返回地图|离开|離開)\s*$')
 DESTRUCTIVE_TEXT = re.compile(r'重置|清空|清除|放弃|放棄')
 WORSE_TEXT = re.compile(r'低于|低於|不如|少于|少於|较低|較低')
+# 场内 esc 弹的「退出确认」(12-21 实机截图): 「返回海墟」清空当前进度并结束挑战, 「重新挑战」重新开启本轮挑战
+EXIT_TITLE = re.compile(r'退出确认|退出確認')
+EXIT_BUTTON = re.compile(r'^\s*返回海墟\s*$')
+RESTART_BUTTON = re.compile(r'^\s*重新挑战\s*$|^\s*重新挑戰\s*$')
+LEVEL_TRIES = 3  # 一层在场内没打成(走不到开战标记、按 F 没开起来…), 点「返回海墟」重打: 连第一次一共打几次
+EXIT_PRESSES = 3  # 离场按 esc 没弹「退出确认」、还在场内, 最多按几次(刚进场那一下游戏不理, 12-21 实机)
 MAP_WHEEL_POINT = (1280, 720)
 MAP_STEPS = 24  # 找一层最多读几次地图(滚、跳箭头都算)
 MAP_LOST_MAX = 3  # 一层都认不出: 跳出去再跳回这段开头, 最多这么多次
@@ -79,6 +87,15 @@ RESULT_READ_INTERVAL = 0.3  # 结算页的分有往上滚的动画: 隔这么久
 RESULT_SETTLE_TIME = 2.0  # 最多等它停这么久
 LEVEL_TIME_OUT = 1000
 CAPTURE_FOLDER = os.path.join('screenshots', 'wastes')
+
+
+def exit_button(texts):
+    """「退出确认」框(标题或「重新挑战」认出来)里的「返回海墟」按钮。框上那行说明里也有「【返回海墟】」, 按钮在它下面,
+    取最下面那个; 不是这个框、没读到按钮 None。"""
+    if not (EXIT_TITLE.search(_join(texts)) or any(RESTART_BUTTON.match(item.name) for item in texts or [])):
+        return None
+    buttons = [item for item in texts if EXIT_BUTTON.match(item.name)]
+    return max(buttons, key=lambda item: item.y) if buttons else None
 
 
 class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
@@ -120,7 +137,6 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
     find_start_marker = TowerTask.find_start_marker
     handle_overwrite_dialog = TowerTask.handle_overwrite_dialog
     handle_result_dialogs = TowerTask.handle_result_dialogs
-    leave_arena = TowerTask.leave_arena
     fight_over = TowerTask.fight_over  # 结算页的「挑战结束」也在深塔看的那个框里
     _over_checked = 0.0
 
@@ -178,8 +194,12 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                 return
             self.planned = len(jobs)
             for job in jobs:
-                self.go_to_map(job.zone)  # 上一层没回到地图就在这补一下; 回不去会抛错停下(别后面几层全报找不到)
-                self.run_level(job)
+                for attempt in range(1, LEVEL_TRIES + 1):
+                    if attempt > 1:
+                        self.log_info(f'{job.label} 重打(第 {attempt} 次)')
+                    self.go_to_map(job.zone)  # 上一层没回到地图就在这补一下; 回不去会抛错停下(别后面几层全报找不到)
+                    if not self.run_level(job, retry=attempt < LEVEL_TRIES):
+                        break
         finally:
             self.report()
 
@@ -375,7 +395,8 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             self.close_detail()
         return None, reason
 
-    def run_level(self, job):
+    def run_level(self, job, retry=False):
+        """打一层。返回 True: 在场内没打成、已经点「返回海墟」离场, 要重打(retry 时才会); 别的(打完、记了失败)False/None。"""
         self.info_set(self.name, f'{job.label} 进海域详情')
         detail, reason = self.enter_level(job)
         if detail is None:
@@ -423,15 +444,25 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             return
         with use_team_code(self, overrides):
             outcome = self.fight_level(job)
+        return self.finish_level(job, outcome, retry)
+
+    def finish_level(self, job, outcome, retry=False):
+        """打完(或没打成)回地图、记一笔。还在场内没打成(没开打起来、走不到开战点…): 「退出确认」点「返回海墟」离场,
+        retry 时不记, 返回 True 让 run 重打这一层(视角不巧之类偶尔出的毛病, 重打一般就过了)。"""
+        left = False
         if outcome is not True and self.read_page().kind == PAGE_WORLD:
             self.capture(f'{job.level}_stuck_in_arena')
-            self.leave_arena()  # 还在场内(没开打起来、走不到开战点): esc 菜单里点「返回」
+            left = self.leave_arena()
         self.capture(f'{job.level}_result')
         result = self.back_to_map(job)
         if outcome is True:
             self.record(job, '打完', result_text(result))
+        elif left and retry:
+            self.log_info(f'{job.label} 没打成({outcome}), 点了「返回海墟」, 重打这一层')
+            return True
         else:
             self.record(job, '失败', str(outcome))
+        return False
 
     def setup_level(self, job):
         """两队编队、切模态、换信物。返回 (成没成, 原因)。"""
@@ -750,8 +781,9 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                 return '没进场或没找到开战标记' if not fought else '没认出结算'
             fought += 1
             self.reset_fallen()
-            if state == 'marker' and not self.walk_to_box(self.find_start_marker, end_condition=self.find_f_with_text,
-                                                          time_out=30):
+            # 上半打完去下半的漩涡也是这个标记, 常在镜头背后(arena_common.walk_to_marker)
+            if state == 'marker' and not self.walk_to_marker(time_out=30):
+                self.capture(f'{job.level}_marker_unreached', always=True)
                 return '走不到开战标记'
             if not self.load_chars():
                 return '认不出场上的队伍'
@@ -825,6 +857,25 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                 continue
             break
         self.combat_end()
+
+    def leave_arena(self):
+        """还在场内(没打成): esc 弹「退出确认」, 点「返回海墟」(清空这次的进度、结束挑战; 「重新挑战」不点)。
+        刚进场按的 esc 游戏不理(12-21 实机): 没弹框、右边队伍还看得见(框开着时看不见)就再按, 最多 EXIT_PRESSES 次。
+        弹了别的(或这个框读不出字)关掉, 返回 False(12-21 以前照深塔找「返回」认不出这个框, 关了以后回不到地图)。"""
+        for _ in range(EXIT_PRESSES):
+            self.send_key('esc', after_sleep=1.5)
+            button = self.wait_until(lambda: exit_button(self.ocr(*DIALOG_BOX, name='wastes_exit')), time_out=3)
+            if button:
+                self.log_info('离开场内: 「退出确认」点「返回海墟」(这次打的进度清掉)')
+                self.click_box(button, after_sleep=2)
+                return True
+            if not self.in_team_and_world():
+                self.capture('unknown_exit_dialog')
+                self.send_key('esc', after_sleep=1.0)  # 弹了别的(或这个框读不出字): 关掉, 不乱点
+                return False
+            self.log_info('按了 esc 没弹「退出确认」(还在场内), 再按')
+        self.capture('unknown_exit_dialog')  # 按了几次都没弹: 不再按(再按弹出来的框就留在那了)
+        return False
 
     def back_to_map(self, job):
         """打完回地图: 结算页(「挑战结束」)记下分数、点「返回海墟」(esc 在那页没用; 不点「继续挑战」: 下一层按配队表
