@@ -177,3 +177,35 @@ def _wait_after_f(task, delay):
         if left <= 0:
             return
         sleep(left)
+
+
+OPENER_PRESSES = 3  # 切回 1 号位最多按几次「1」
+OPENER_POLLS = 5  # 每按一次最多看几回队伍 HUD(每回隔 OPENER_POLL 秒): 切人动画加刚进场的切人冷却, 一秒内换得过来
+OPENER_POLL = 0.2
+
+
+def put_opener_on_field(task):
+    """按 F 开打以前让 1 号位站场。编队时轴的起手排在 1 号位(axis_catalog: 写了号位/开局角色的放第一个),
+    第一次进场站场的就是它; 重开、再次挑战以后站场的是上一把最后在场的人(用户 12-20 说的),
+    启动轴从起手那人的第一招开始, 不切回来整轴都乱。看队伍 HUD 谁在场(in_team), 不是 1 号位就按「1」, 换过来为止。
+    返回 True = 1 号位在场(本来就在或切回来了); HUD 认不出谁在场、切不过来 False(照原样开打)。"""
+    visible, current, _count = task.in_team()
+    if not visible or current <= 0:
+        return bool(visible) and current == 0
+    first = current
+    for press in range(OPENER_PRESSES):
+        task.send_key('1')
+        for _ in range(OPENER_POLLS):
+            task.sleep(OPENER_POLL)
+            next_frame = getattr(task, 'next_frame', None)
+            if next_frame is not None:
+                next_frame()
+            visible, current, _count = task.in_team()
+            if visible and current == 0:
+                logger.info(f'开打前站场的是 {first + 1} 号位, 切回 1 号位(按了 {press + 1} 次「1」)')
+                for char in getattr(task, 'chars', None) or ():
+                    if char is not None:
+                        char.is_current_char = char.index == 0
+                return True
+    logger.info(f'开打前站场的是 {first + 1} 号位, 按了 {OPENER_PRESSES} 次「1」没切回 1 号位, 照这样开打')
+    return False

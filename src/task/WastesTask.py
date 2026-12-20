@@ -33,7 +33,9 @@ from src.endgame.last_runs import save_last_run
 from src.endgame.planner import WASTES_HALVES, WASTES_LABELS, WASTES_LOWER, WASTES_UPPER, plan_wastes, team_element
 from src.endgame.roster import load_roster
 from src.endgame.settings import load_settings, mode_style, plan_options, style_label
-from src.endgame.team_code import build_overrides, ensure_local_copy, note_program_f_press, use_team_code
+from src.endgame.team_code import (
+    build_overrides, ensure_local_copy, note_program_f_press, put_opener_on_field, use_team_code,
+)
 from src.endgame.wastes_run import (
     CARRY_POINT, CLOSE_POINT, LEVEL_RE, MAP_DOWN, MAP_UP, MODE_BUTTON, MODE_TABS, NAME_BELOW, PAGE_DETAIL, PAGE_MAP,
     PAGE_MODES, PAGE_PICKER, PICKER_TITLE_X, PICKER_TRACK, PICKER_TRACK_TOP, START_POINT, TEAM_CIRCLES,
@@ -663,6 +665,7 @@ class WastesTask(WWOneTimeTask, BaseCombatTask):
             loaded = tuple(char.__class__.__name__ for char in self.chars if char is not None)
             self.log_info(f'{job.label} 第 {fought} 段开打: ' + ', '.join(loaded))
             if state == 'marker':
+                put_opener_on_field(self)  # 站场的不是 1 号位(轴的起手)就先切回来
                 self.send_key('f')
             # 持宏队伍从启动轴第一格开始: 按了 F 就等够「F 之后等待(秒)」再开打(跟手动一样), 没按 F 不用等
             note_program_f_press(self, pressed=state == 'marker')

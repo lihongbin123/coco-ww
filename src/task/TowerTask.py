@@ -49,7 +49,9 @@ from src.endgame.planner import (
 )
 from src.endgame.roster import load_roster
 from src.endgame.settings import is_auto, load_settings, mode_style, plan_options, style_label, tower_copy
-from src.endgame.team_code import build_overrides, ensure_local_copy, note_program_f_press, use_team_code
+from src.endgame.team_code import (
+    build_overrides, ensure_local_copy, note_program_f_press, put_opener_on_field, use_team_code,
+)
 from src.endgame.tower_model import TeamFit
 from src.endgame.tower_run import (
     NEW_RECORD_MARKS, OLD_RECORD_MARKS, PAGE_FLOORS, PAGE_FORMATION, PAGE_OTHER_ZONE, PAGE_PERIODIC, PAGE_SELECT,
@@ -1075,6 +1077,7 @@ class TowerTask(WWOneTimeTask, BaseCombatTask):
             return '认不出场上的队伍'
         loaded = tuple(char.__class__.__name__ for char in self.chars if char is not None)
         self.log_info(f'{job.label} 开打: ' + ', '.join(loaded))
+        put_opener_on_field(self)  # 再次挑战以后站场的是上一把最后在场的人: 先切回 1 号位(轴的起手)
         self.send_key('f')
         note_program_f_press(self)  # 等够「F 之后等待(秒)」再开打(跟手动一样), 持宏队伍从启动轴第一格开始
         self.force_abyss_combat()

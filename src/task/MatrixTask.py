@@ -89,7 +89,9 @@ from src.endgame.planner import (
 )
 from src.endgame.roster import load_roster
 from src.endgame.settings import is_auto, load_settings, matrix_stable, mode_style, plan_options, style_label
-from src.endgame.team_code import build_overrides, code_tag, ensure_local_copy, note_program_f_press, use_team_code
+from src.endgame.team_code import (
+    build_overrides, code_tag, ensure_local_copy, note_program_f_press, put_opener_on_field, use_team_code,
+)
 from src.task.BaseCombatTask import BaseCombatTask, CharDeadException, NotInCombatException, TeamChangedException
 from src.task.TowerTask import (
     BOOK_LIST_BOX, BOOK_PANEL_BOX, CONFIRM_TEXT, EXIT_TEXT, GO_TEXT, LIST_MAX_PAGES, MODE_TITLE_TEXT, PAUSE_MENU_BOX,
@@ -1555,6 +1557,7 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
         self.log_info(f'{job.label} 开打{again}: ' + ', '.join(loaded))
         pressed_at = None
         if arena == ARENA_MARKER:
+            put_opener_on_field(self)  # 重开以后站场的是上一把最后在场的人: 先切回 1 号位(轴的起手)再等、再按 F
             self.wait_before_start()
             pressed_at = self.press_start()
             if pressed_at is None:

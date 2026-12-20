@@ -269,10 +269,29 @@ class AbyssLockTest(unittest.TestCase):
             walk_to_box=lambda *args, **kwargs: True, find_f_with_text=None, load_chars=lambda: True, chars=[],
             log_info=lambda message: None, send_key=calls.append, force_abyss_combat=lambda: calls.append('开战'),
             lock_first_target=lambda: calls.append('锁怪'), combat_loop=lambda: calls.append('打'),
-            wait_result=lambda: '成功')
+            wait_result=lambda: '成功', in_team=lambda: (True, 0, 3))
         with mock.patch('src.task.TowerTask.note_program_f_press', side_effect=lambda task: calls.append('等怪')):
             self.assertEqual(TowerTask.fight_once(task, SimpleNamespace(label='深境之塔 1 层')), '成功')
         self.assertEqual(calls, ['f', '等怪', '开战', '锁怪', '打'])
+
+    def test_tower_puts_the_opener_on_field(self):
+        """再次挑战以后站场的是上一把最后在场的人(用户 12-20 说的): 按 F 以前先按「1」切回 1 号位(轴的起手)。"""
+        calls, field = [], [2]
+
+        def send_key(key):
+            calls.append(key)
+            if key == '1':
+                field[0] = 0
+
+        task = SimpleNamespace(
+            reset_combat_state=lambda reason: None, wait_until=lambda *args, **kwargs: True, find_start_marker=None,
+            walk_to_box=lambda *args, **kwargs: True, find_f_with_text=None, load_chars=lambda: True, chars=[],
+            log_info=lambda message: None, send_key=send_key, force_abyss_combat=lambda: calls.append('开战'),
+            lock_first_target=lambda: calls.append('锁怪'), combat_loop=lambda: calls.append('打'),
+            wait_result=lambda: '成功', in_team=lambda: (True, field[0], 3), sleep=lambda seconds: None)
+        with mock.patch('src.task.TowerTask.note_program_f_press', side_effect=lambda task: calls.append('等怪')):
+            self.assertEqual(TowerTask.fight_once(task, SimpleNamespace(label='深境之塔 1 层')), '成功')
+        self.assertEqual(calls, ['1', 'f', '等怪', '开战', '锁怪', '打'])
 
     def test_wastes_locks_again_for_the_second_half(self):
         """海墟过图换下半的队: 记成重新开打, 先锁怪再出招。"""

@@ -313,5 +313,43 @@ class ProgramFTest(unittest.TestCase):
         self.assertEqual(len(slept), team_code.F_DELAY_TRIES)
 
 
+class OpenerTest(unittest.TestCase):
+    """开打前站场的不是 1 号位(重开、再次挑战以后是上一把最后在场的人)就按「1」切回来, 换过来为止。"""
+
+    def task(self, field, switch_after=1, visible=True):
+        keys, slept, state = [], [], {'field': field}
+
+        def send_key(key):
+            keys.append(key)
+            if switch_after is not None and len(keys) >= switch_after:
+                state['field'] = 0
+
+        chars = [types.SimpleNamespace(index=index, is_current_char=index == field) for index in range(3)]
+        task = types.SimpleNamespace(in_team=lambda: (visible, state['field'] if visible else -1, 3),
+                                     send_key=send_key, sleep=slept.append, chars=chars)
+        return task, keys, slept
+
+    def test_switch_back(self):
+        task, keys, slept = self.task(2)
+        self.assertTrue(team_code.put_opener_on_field(task))
+        self.assertEqual((keys, slept), (['1'], [team_code.OPENER_POLL]))
+        self.assertEqual([char.is_current_char for char in task.chars], [True, False, False])
+        task, keys, slept = self.task(1, switch_after=2)  # 刚进场切人还在冷却: 一秒没换过来再按
+        self.assertTrue(team_code.put_opener_on_field(task))
+        self.assertEqual((keys, len(slept)), (['1', '1'], team_code.OPENER_POLLS + 1))
+
+    def test_nothing_to_do(self):
+        for field, visible, expected in ((0, True, True), (1, False, False)):  # 已经是 1 号位; HUD 认不出谁在场
+            task, keys, slept = self.task(field, visible=visible)
+            self.assertEqual(team_code.put_opener_on_field(task), expected)
+            self.assertEqual((keys, slept), ([], []))
+
+    def test_gives_up(self):
+        task, keys, slept = self.task(1, switch_after=None)
+        self.assertFalse(team_code.put_opener_on_field(task))
+        self.assertEqual(keys, ['1'] * team_code.OPENER_PRESSES)
+        self.assertEqual(len(slept), team_code.OPENER_PRESSES * team_code.OPENER_POLLS)
+
+
 if __name__ == '__main__':
     unittest.main()

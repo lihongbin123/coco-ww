@@ -35,6 +35,7 @@ from src.endgame.matrix_run import (  # noqa: E402
 )
 from src.endgame.matrix_model import Enemy, FightRecord, MatrixStore, Progress, Season  # noqa: E402
 from src.endgame.roster import Roster  # noqa: E402
+from src.endgame.team_code import OPENER_POLL  # noqa: E402
 from src.endgame.planner import (  # noqa: E402
     MATRIX_SINGULARITY, MATRIX_STABLE, MISSING_PICK, NATIVE_PICK, Candidate, PlanOptions, Pools, slot_id,
 )
@@ -1051,20 +1052,28 @@ class ArenaTest(unittest.TestCase):
     RESULT_TEXTS = [text('队伍得分', y=0.2), text('6264', y=0.25), text('当前总积分', y=0.3), text('182814', y=0.35)]
 
     def fight(self, arena, walked=True, result_page=True, deaths=(), menu=True, total_before=None, over=False,
-              in_arena=True, started=True):
+              in_arena=True, started=True, on_field=0, last_on_field=0):
         """deaths: 每一局打的时候倒的人(None = 没倒), 按局的顺序; menu: 场内 esc 菜单里点不点得到「重新挑战」;
         total_before: 开打前编队页的总积分; over: 发现倒人时已经出结算页了; in_arena: 没重开成以后还在不在场内;
-        started: 按了 F 挑战开没开起来(press_start)。"""
+        started: 按了 F 挑战开没开起来(press_start); on_field: 进场时站场的是几号位(0 = 1 号位);
+        last_on_field: 重开以后站场的(上一把最后在场的人)。"""
         calls = []
         deaths = iter(deaths)
+        field = [on_field]
+
+        def send_key(key, after_sleep=0):
+            calls.append(key)
+            if key == '1':
+                field[0] = 0
+
         task = SimpleNamespace(
             name='自动矩阵', info_set=lambda *args: None, sleep=lambda seconds: calls.append(('等', seconds)),
             reset_combat_state=lambda reason: None, wait_arena=lambda: arena, capture=lambda tag: calls.append(tag),
             walk_to_box=lambda *args, **kwargs: calls.append('走过去') or walked, find_start_marker=None,
             find_f_with_text=None, load_chars=lambda: True, chars=[], log_info=lambda message: None,
-            send_key=lambda key, after_sleep=0: calls.append(key), force_abyss_combat=lambda: calls.append('开战'),
+            send_key=send_key, force_abyss_combat=lambda: calls.append('开战'),
             wait_result=lambda: Page(PAGE_RESULT) if result_page else None, next_frame=lambda: None,
-            read_page=lambda: Page(PAGE_RESULT if over else PAGE_WORLD), in_team=lambda: (in_arena, 0, 3),
+            read_page=lambda: Page(PAGE_RESULT if over else PAGE_WORLD), in_team=lambda: (in_arena, field[0], 3),
             ocr=lambda *args, **kwargs: list(self.RESULT_TEXTS), total_before=total_before, slot_record=0,
             retrying=False, died=None, restarts=0, restart_off=False, lock_first_target=lambda: calls.append('锁怪'),
             press_start=lambda: calls.append('f') or (1000.0 if started else None))
@@ -1077,6 +1086,7 @@ class ArenaTest(unittest.TestCase):
 
         def restart_fight(job):
             calls.append('重开')
+            field[0] = last_on_field
             return menu
 
         def noted(t, now=None, pressed=True):
@@ -1133,6 +1143,16 @@ class ArenaTest(unittest.TestCase):
         result, calls = self.fight(ARENA_MARKER, deaths=('丹瑾',), menu=False, in_arena=False)
         self.assertEqual(calls, round_ + ['重开', ('等', RESULT_READ_INTERVAL)])
         self.assertEqual(result.team_score, 6264)
+
+    def test_opener_back_on_field(self):
+        """重开以后站场的是上一把最后在场的人(用户 12-20 说的): 按 F 以前先按「1」切回 1 号位(轴的起手), 再等 5 秒。"""
+        first = ['走过去', ('等', PRE_FIGHT_WAIT), 'f', '记成 1000 按了 F', '开战', '锁怪', '打']
+        again = ['走过去', '1', ('等', OPENER_POLL), ('等', PRE_FIGHT_WAIT), 'f', '记成 1000 按了 F', '开战', '锁怪', '打']
+        result, calls = self.fight(ARENA_MARKER, deaths=('丹瑾',), last_on_field=2)
+        self.assertEqual(calls, first + ['重开'] + again + [('等', RESULT_READ_INTERVAL)])
+        self.assertEqual(result.team_score, 6264)
+        result, calls = self.fight(ARENA_RUNNING, on_field=1)  # 计时已经在走: 不切(开打以后队伍代码自己切)
+        self.assertNotIn('1', calls)
 
     def test_no_restart_once_the_fight_is_over(self):
         """倒人的时候已经出结算页了: 不按 esc、不重开, 照常读分。"""
