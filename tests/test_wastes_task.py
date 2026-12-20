@@ -1,0 +1,317 @@
+"""自动海墟(和深塔共用的)任务里不碰游戏也能测的几段: 切不上的人这一局不再切, 第一层先看这期的金色, 漂泊者形态,
+按 F 没开起来, 结算页的分读稳, 进层以后重排只记变了的那半。
+
+在 coco-ww 根目录跑:  python\\python.exe -X utf8 -m unittest tests.test_wastes_task
+"""
+import json
+import os
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from src.char.BaseChar import Elements, SwitchPriority  # noqa: E402
+from src.endgame import wastes_run as run  # noqa: E402
+from src.endgame import wastes_tokens as tokens  # noqa: E402
+from src.endgame.planner import WASTES_LOWER, PlanOptions  # noqa: E402
+from src.task.BaseCombatTask import CharDeadException, NotInCombatException  # noqa: E402
+from src.task.TowerTask import TowerTask  # noqa: E402
+from src.task.WastesTask import WastesTask  # noqa: E402
+from src.task.arena_common import FAILED_SWITCH  # noqa: E402
+
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'wastes_pages_2560x1440.json')
+with open(DATA, encoding='utf-8') as f:
+    PAGES = json.load(f)
+
+
+def rows(name):
+    return [run.Text(x, y, text) for text, x, y in PAGES[name]]
+
+
+def bind(task, cls, *names):
+    """把 cls 的方法挂到假的 task 上(SimpleNamespace)。"""
+    for name in names:
+        setattr(task, name, getattr(cls, name).__get__(task))
+    return task
+
+
+class FakeChar:
+    """切人挑目标(BaseCombatTask._choose_switch_target)要用到的那几样; 名字按号位是 卜灵 / 灯灯 / 相里要。"""
+    NAMES = ('Douling', 'Lumi', 'Xiangliyao')
+
+    def __init__(self, index, role):
+        self.index = index
+        self.is_main_dps, self.is_sub_dps, self.is_healer = role == 'main', role == 'sub', role == 'healer'
+        self.char_type = SimpleNamespace(value={'main': 'MainDps', 'sub': 'SubDps', 'healer': 'Healer'}[role])
+        self.buff_time, self.last_buff_time, self.last_switch_time, self.last_switch_in_time = 0, 0.0, -1.0, 0.0
+
+    def __str__(self):
+        return self.NAMES[self.index]
+
+    def get_switch_priority(self, current_char=None, has_intro=False, target_low_con=False):
+        return SwitchPriority.NORMAL
+
+    def healer_full_con_switch_locked(self):
+        return False
+
+    def has_buff(self):
+        return False
+
+    def native_perform(self):
+        return True
+
+    def time_elapsed_accounting_for_freeze(self, since):
+        return 100.0
+
+
+class FallenTest(unittest.TestCase):
+    """框架切人 10 秒没切上 / 看到复苏道具框: 那个人多半倒了(海墟、深塔里不会复活), 这一局不再切他。"""
+
+    def make(self, cls):
+        task = object.__new__(cls)
+        task.chars = [FakeChar(0, 'healer'), FakeChar(1, 'sub'), FakeChar(2, 'main')]
+        task.logs = []
+        task.log_info = task.logs.append
+        task.reset_fallen()
+        return task
+
+    def test_failed_switch(self):
+        for cls in (WastesTask, TowerTask):
+            task = self.make(cls)
+            current = task.chars[0]
+            self.assertIs(task._choose_switch_target(current, True), task.chars[2])  # 有入场技: 先主C
+            self.assertIsNone(task.note_fallen(NotInCombatException('combat check not in combat')))
+            self.assertIs(task.note_fallen(NotInCombatException(FAILED_SWITCH)), task.chars[2])
+            self.assertEqual((task.fallen, task.logs), ({2}, ['切不到相里要(多半倒了), 这一局不再切他']))
+            self.assertIsNone(task.note_fallen(NotInCombatException(FAILED_SWITCH)))  # 记过了不再说
+            self.assertIs(task._choose_switch_target(current, True), task.chars[1])
+            self.assertIs(task.note_fallen(CharDeadException('dead'), dead=True), task.chars[1])  # 复苏道具框
+            self.assertIs(task._choose_switch_target(current, True), current)  # 没人能切: 留在场上
+            task.reset_fallen()  # 下一局 / 换了一队
+            self.assertIs(task._choose_switch_target(current, True), task.chars[2])
+
+    def test_old_target_is_not_blamed(self):
+        task = self.make(WastesTask)
+        task.switch_target = (task.chars[2], 0.0)  # 很久以前挑的
+        self.assertIsNone(task.note_fallen(NotInCombatException(FAILED_SWITCH)))
+        self.assertEqual(task.fallen, set())
+
+
+class GoldCheckTest(unittest.TestCase):
+    """第一层编队以前打开信物一览看这期的金色: 对不上就挨个点开读名字和说明, 存起来再排。"""
+
+    COUNTS = {'gold': (2, 1, 2), 'purple': (99, 1, 1, 0, 2, 1)}  # 12-09 实机: 金 2/1/2, 紫 ∞(没解锁)/1/1/0/2/1
+
+    def make(self, known):
+        calls = []
+        picker = run.parse_picker(rows('picker_top'))
+        task = SimpleNamespace(
+            name='自动海墟', tokens=tokens.catalog(known), gold_checked=False, gold_learned=False, map_refresh=None,
+            options=PlanOptions(wastes_gold=known), info_set=lambda *args: None, log_info=calls.append,
+            open_picker=lambda half: calls.append(('打开', half)) or (picker, None),
+            show_gold_row=lambda item: (item, None), send_key=lambda key, after_sleep=0: calls.append(key),
+            wait_kind=lambda kinds, time_out=0: run.PAGE_DETAIL, read_page=lambda: SimpleNamespace(kind=run.PAGE_DETAIL),
+            learn_gold=lambda item: calls.append('读金色'), next_frame=lambda: None,
+            read_texts=lambda frame: rows('picker_top'),
+            read_count=lambda cell, frame: (self.COUNTS.get(cell.tier) or ())[cell.column])
+        bind(task, WastesTask, 'check_gold', 'read_uses')
+        return task, calls
+
+    def test_reads_when_stale(self):
+        task, calls = self.make(())
+        task.check_gold()
+        self.assertEqual([call for call in calls if not str(call).startswith('这期信物还剩')],
+                         [('打开', 'upper'), '读金色', 'esc'])
+        self.assertTrue(task.gold_checked)
+        task, calls = self.make(tokens.GOLD_DEFAULT)  # 记着的就是这期的: 看一眼就关
+        task.check_gold()
+        self.assertEqual([call for call in calls if not str(call).startswith('这期信物还剩')], [('打开', 'upper'), 'esc'])
+
+    def test_reads_uses_left(self):
+        """看金色时顺便读金色、紫色这期还剩几次(每格放大单读), 排配队按这个算; 不限次的(眷属)、蓝绿不记。"""
+        task, _calls = self.make(tokens.GOLD_DEFAULT)
+        task.check_gold()
+        gold = [token.name for token in task.tokens if token.tier == tokens.GOLD]
+        self.assertEqual(task.options.wastes_uses, {
+            gold[0]: 2, gold[1]: 1, gold[2]: 2, '狂欢者—船长印章': 1, '镌刻者—长夜孤灯': 1, '希冀者—长夜孤灯': 0,
+            '编造者—长夜孤灯': 2, '慰藉者—长夜孤灯': 1})
+
+    def test_learn_reads_title_and_description(self):
+        pages = iter([
+            [run.Text(1960, 220, '那熔铸万象的熔炉'), run.Text(1812, 282, '信物'),
+             run.Text(1964, 614, '热熔伤害最终提升40%'), run.Text(2044, 728, '该信物在冥歌海墟中最多使用2次'),
+             run.Text(2100, 823, '故事')],
+            [run.Text(1960, 220, '那灵感涌现的巧技'), run.Text(1964, 614, '读错的说明')],  # 内置里有的: 用内置的原文
+            [run.Text(1960, 220, '那熔铸万象的熔炉')],  # 没点中(还是上一个): 不记
+        ])
+        saved, logs = [], []
+        task = SimpleNamespace(tokens=tokens.catalog(), gold_learned=False, map_refresh=None, options=PlanOptions(),
+                               click_ref=lambda *args, **kwargs: None, next_frame=lambda: None,
+                               read_texts=lambda frame: next(pages), log_info=logs.append)
+        bind(task, WastesTask, 'learn_gold')
+        with mock.patch('src.task.WastesTask.save_gold', side_effect=lambda gold, refresh: saved.append(gold)):
+            task.learn_gold(run.parse_picker(rows('picker_top')))
+        expected = [('那熔铸万象的熔炉', '热熔伤害最终提升40%'), ('那灵感涌现的巧技', tokens.GOLD_DEFAULT[1][1]), ('', '')]
+        self.assertEqual((saved, task.options.wastes_gold, task.gold_learned), ([expected], tuple(expected), True))
+        self.assertEqual([token.name for token in task.tokens[:3]], ['那熔铸万象的熔炉', '那灵感涌现的巧技', '黄金信物3'])
+        self.assertEqual(task.tokens[0].element, Elements.FIRE)
+
+
+class ModePanelTest(unittest.TestCase):
+    """「共鸣模态临时切换」面板的标题比左上角标题那块低(12-20 实机: 认不出, 面板一直开着挡住信物格, 9 层失败)。"""
+
+    def make(self, title_rows, mode_title):
+        task = SimpleNamespace(next_frame=lambda: None, in_team_and_world=lambda: False,
+                               ref_box=lambda box: TowerTask.ref_box(None, box),
+                               ocr=lambda *args, name='', match=None: (
+                                   [SimpleNamespace(name='共鸣模态临时切换')] if mode_title and name == 'wastes_mode_title'
+                                   else title_rows if name == 'wastes_title' else []))
+        return bind(task, WastesTask, 'read_page', 'mode_panel_open')
+
+    def test_read_page(self):
+        detail = [SimpleNamespace(name='海域详情', x=200, y=88)]
+        self.assertEqual(self.make([], True).read_page().kind, run.PAGE_MODES)
+        self.assertEqual(self.make(detail, True).read_page().kind, run.PAGE_MODES)  # 后面糊着的海域详情
+        self.assertEqual(self.make(detail, False).read_page().kind, run.PAGE_DETAIL)
+
+    def run_modes(self, opened, pages):
+        calls, pages = [], iter(pages)
+        pick = SimpleNamespace(entry=SimpleNamespace(play_modes={'Aemeath': 'x'}), order=('Aemeath',))
+        task = SimpleNamespace(
+            click_ref=lambda *args, **kwargs: calls.append(('点', args)), send_key=lambda key, after_sleep=0: calls.append(key),
+            wait_kind=lambda kinds, time_out=0: run.PAGE_MODES if opened else None,
+            read_page=lambda: SimpleNamespace(kind=next(pages)),
+            switch_modes=lambda entry, order, label='': calls.append('切模态') or (True, ''),
+            modes_not_set=lambda entry, order, reason: calls.append(reason) or (True, ''))
+        bind(task, WastesTask, 'set_modes_for')
+        task.set_modes_for(WASTES_LOWER, pick)
+        return [call if isinstance(call, str) else call[0] for call in calls]
+
+    def test_panel_closed(self):
+        self.assertEqual(self.run_modes(True, [run.PAGE_DETAIL]), ['点', '点', '切模态', 'esc'])
+        self.assertEqual(self.run_modes(True, [run.PAGE_MODES]), ['点', '点', '切模态', 'esc', 'esc'])  # 一次没关上
+        # 开着但没认出来: 也关掉
+        self.assertEqual(self.run_modes(False, [run.PAGE_MODES, run.PAGE_DETAIL]),
+                         ['点', '没打开共鸣模态切换面板', 'esc'])
+        self.assertEqual(self.run_modes(False, [run.PAGE_DETAIL]), ['点', '没打开共鸣模态切换面板'])
+
+
+class RoverFormTest(unittest.TestCase):
+    def test_full_auto_adopts_the_form_it_saw(self):
+        task = bind(SimpleNamespace(options=PlanOptions(tower_auto=True), rover_seen=Elements.WIND), WastesTask,
+                    'adopt_rover_form')
+        self.assertTrue(task.adopt_rover_form())
+        self.assertEqual(task.options.rover_form, Elements.WIND)
+        self.assertFalse(task.adopt_rover_form())  # 已经按这个排了: 不再重排
+        task.options, task.rover_seen = PlanOptions(), Elements.WIND  # 按配队表: 照旧报错, 用户自己换形态
+        self.assertFalse(task.adopt_rover_form())
+        task.options, task.rover_seen = PlanOptions(tower_auto=True), None
+        self.assertFalse(task.adopt_rover_form())
+
+
+class ReplanTest(unittest.TestCase):
+    def test_logs_only_changed_halves(self):
+        logs, plans = [], iter([
+            [SimpleNamespace(key=('wastes', 9, 'upper'), name='A'), SimpleNamespace(key=('wastes', 9, 'lower'), name='B'),
+             SimpleNamespace(key=('wastes', 10, 'upper'), name='C')],
+            [SimpleNamespace(key=('wastes', 9, 'upper'), name='A')],  # 这层没排全: 不换
+        ])
+        task = SimpleNamespace(catalog=None, roster=None, options=None, log_info=logs.append,
+                               pick_line=lambda half, pick: f'{half} {pick.name}')
+        bind(task, WastesTask, 'replan')
+        job = SimpleNamespace(level=9, label='9 层', picks={'upper': SimpleNamespace(name='A'),
+                                                           'lower': SimpleNamespace(name='X')})
+        with mock.patch('src.task.WastesTask.plan_wastes', side_effect=lambda *args: SimpleNamespace(picks=next(plans))):
+            task.replan(job, '按这层的怪重排')
+            self.assertEqual(logs, ['9 层 按这层的怪重排: lower B'])
+            self.assertEqual({half: pick.name for half, pick in job.picks.items()}, {'upper': 'A', 'lower': 'B'})
+            task.replan(job)
+            self.assertEqual({half: pick.name for half, pick in job.picks.items()}, {'upper': 'A', 'lower': 'B'})
+
+
+class SettleResultTest(unittest.TestCase):
+    """结算页的分有往上滚的动画: 两次读到的一样才算; 等不到用最后读到的。"""
+
+    def settle(self, totals):
+        clock = [1000.0]
+        base = rows('result_level7')  # 2900 分(上半 1410 / 下半 1490)
+
+        def page(total):
+            if total is None:
+                return []  # 结算页没了
+            return [run.Text(row.x, row.y, str(total)) if row.text == '2900' else row for row in base]
+
+        reads = iter([page(total) for total in totals])
+        task = SimpleNamespace(sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds), next_frame=lambda: None,
+                               read_texts=lambda frame: next(reads))
+        bind(task, WastesTask, 'settle_result')
+        first = run.parse_result(page(1200))
+        with mock.patch('src.task.WastesTask.time', SimpleNamespace(time=lambda: clock[0])):
+            return task.settle_result(first).total
+
+    def test_waits_for_two_same_reads(self):
+        self.assertEqual(self.settle([2500, 2900, 2900]), 2900)
+        self.assertEqual(self.settle([1200]), 1200)  # 第一次就是停了的
+        self.assertEqual(self.settle([1500, 1800, 2100, 2400, 2600, 2700, 2800, 2850, 2900]), 2700)  # 2 秒没停
+        self.assertEqual(self.settle([2500, None]), 2500)  # 读着读着被按过去了
+
+
+class FightStartTest(unittest.TestCase):
+    """按了 F 看挑战开起来了没有(StartCheck.press_start): 没开起来不对着空气打, 截图、报原因。"""
+
+    def make(self, pressed_at, states):
+        calls = []
+        states = iter(states)
+        task = SimpleNamespace(
+            name='自动海墟', info_set=lambda *args: None, log_info=lambda *args: None, click_start=lambda: True,
+            reset_combat_state=lambda *args: None, reset_fallen=lambda: calls.append('reset'),
+            wait_arena_or_result=lambda: next(states), walk_to_box=lambda *args, **kwargs: True,
+            find_start_marker=None, find_f_with_text=None, load_chars=lambda: True, chars=[],
+            press_start=lambda: calls.append('F') or pressed_at, capture=lambda tag, always=False: calls.append(tag),
+            force_abyss_combat=lambda: None, lock_first_target=lambda: None, combat_loop=lambda: calls.append('打'))
+        bind(task, WastesTask, 'fight_level')
+        return task, calls
+
+    def run_level(self, pressed_at, states):
+        task, calls = self.make(pressed_at, states)
+        noted = []
+        with mock.patch('src.task.WastesTask.put_opener_on_field'), \
+                mock.patch('src.task.WastesTask.note_program_f_press',
+                           side_effect=lambda task, now=None, pressed=True: noted.append((now, pressed))):
+            outcome = task.fight_level(SimpleNamespace(label='9 层', level=9))
+        return outcome, calls, noted
+
+    def test_not_started(self):
+        outcome, calls, noted = self.run_level(None, ['marker'])
+        self.assertEqual((outcome, calls, noted), ('按了 F 挑战没开始', ['reset', 'reset', 'F', '9_not_started'], []))
+
+    def test_started_and_lower_half_without_marker(self):
+        outcome, calls, noted = self.run_level(1000.0, ['marker', 'running', 'result'])
+        self.assertIs(outcome, True)
+        self.assertEqual(calls, ['reset', 'reset', 'F', '打', 'reset', '打'])  # 每一段谁都能切
+        self.assertEqual(noted, [(1000.0, True), (None, False)])  # F 之后等待从开起来的那一下 F 算; 下半没按 F 不等
+
+    def test_tower(self):
+        def fight(pressed_at):
+            calls, noted = [], []
+            task = SimpleNamespace(
+                reset_combat_state=lambda *args: None, reset_fallen=lambda: calls.append('reset'),
+                wait_until=lambda *args, **kwargs: True, find_start_marker=None, find_f_with_text=None,
+                walk_to_box=lambda *args, **kwargs: True, load_chars=lambda: True, chars=[], log_info=lambda *args: None,
+                press_start=lambda: calls.append('F') or pressed_at, capture=calls.append,
+                force_abyss_combat=lambda: None, lock_first_target=lambda: None, combat_loop=lambda: calls.append('打'),
+                wait_result=lambda: '结果')
+            bind(task, TowerTask, 'fight_once')
+            with mock.patch('src.task.TowerTask.put_opener_on_field'), \
+                    mock.patch('src.task.TowerTask.note_program_f_press',
+                               side_effect=lambda task, now=None, pressed=True: noted.append(now)):
+                outcome = task.fight_once(SimpleNamespace(label='深境之塔 4 层', tower='middle', floor=4))
+            return outcome, calls, noted
+        self.assertEqual(fight(None), ('按了 F 挑战没开始', ['reset', 'F', 'middle4_not_started'], []))
+        self.assertEqual(fight(1000.0), ('结果', ['reset', 'F', '打'], [1000.0]))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -31,6 +31,7 @@ from pathlib import Path
 from ok import Logger
 from src.endgame.axis_catalog import MODE_WASTES
 from src.endgame.characters import ELEMENT_ZH
+from src.endgame.matrix_cards import join_lines
 from src.endgame.planner import WASTES_ENDLESS, WASTES_HALVES, WASTES_LOWER, WASTES_UPPER, slot_id, wastes_level_label
 from src.endgame.wastes_tokens import BLUE, GOLD, GREEN, GREEN_TOKENS, PURPLE, TIER_ROWS, find_token, normalize
 
@@ -58,6 +59,8 @@ SCORE_RE = re.compile(r'^\s*(\d{1,6})\s*$')
 RESIST_RE = re.compile(r'(热熔|冷凝|导电|气动|衍射|湮灭)抗性')
 TOTAL_RE = re.compile(r'积分\s*[:：]?\s*(\d{1,6})')
 TARGET_ROW_RE = re.compile(r'积分达到|積分達到')
+FEATURE_RE = re.compile(r'^海域特性')
+FEATURE_END_RE = re.compile(r'通关目标|通關目標|挑战目标|挑戰目標')
 TARGET_SCORE_RE = re.compile(r'^\s*(\d{3,6})\s*$')
 RETRY_RE = re.compile(r'再次挑战|再次挑戰')
 REFRESH_RE = re.compile(r'刷新时间\s*[:：]?\s*(?:(\d+)\s*天)?\s*(?:(\d+)\s*小时)?')
@@ -146,6 +149,9 @@ PICKER_TRACK_TOP = (1697, 300)
 CARRY_POINT = (2110, 1313)
 PICKER_BUTTON_Y = (1250, 1380)  # 右下「携带」那一条(下面是特征码)
 PICKER_TITLE_X = 1750  # 右边说明栏在这往右
+# 说明栏: 标题(220)、「信物」(282)、效果说明(612 起, 一两行)、「该信物在冥歌海墟中最多使用2次」(728~784)、故事(823 起)
+PICKER_DESC_Y = (400, 800)  # 效果说明在这中间(没读到次数那行时到 800 为止)
+PICKER_USES_RE = re.compile(r'该信物在冥歌海墟中|該信物在冥歌海墟中')
 TIER_ORDER = (GOLD, PURPLE, BLUE, GREEN)
 
 RESIST_FILE = Path('cache') / 'endgame' / 'wastes_levels.json'
@@ -365,6 +371,7 @@ class Detail:
     targets: tuple = ()  # 挑战目标的分(从低到高, 最高的是 S)
     started: bool = False  # 右下是「再次挑战」(打过)
     endless: bool = False
+    feature: str = ''  # 左边「海域特性」那段原文(没读到 '')
 
     @property
     def name(self):
@@ -382,6 +389,16 @@ class Detail:
 
 def parse_resistances(text):
     return tuple(ELEMENT_BY_ZH[word] for word in dict.fromkeys(RESIST_RE.findall(_clean(text))))
+
+
+def parse_feature(left):
+    """左边一栏的字 -> 「海域特性」那段(到「通关目标」/「挑战目标」为止, 一行行接起来); 没读到 ''。"""
+    head = next((row.y for row in left if FEATURE_RE.search(_clean(row.text))), None)
+    if head is None:
+        return ''
+    end = min((row.y for row in left if row.y > head and FEATURE_END_RE.search(_clean(row.text))), default=10000)
+    return join_lines(row.text for row in sorted(left, key=lambda row: (round(row.y / 20), row.x))
+                      if head + 20 < row.y < end)
 
 
 def parse_detail(rows):
@@ -408,6 +425,7 @@ def parse_detail(rows):
     totals = [TOTAL_RE.search(_clean(row.text)) for row in left]
     totals = [int(match[1]) for match in totals if match is not None]
     detail.total = totals[0] if totals else None
+    detail.feature = parse_feature(left)
     goal = next((row.y for row in left if '挑战目标' in _clean(row.text) or '挑戰目標' in _clean(row.text)), None)
     if goal is not None:
         target_rows = [row for row in left if row.y > goal and TARGET_ROW_RE.search(row.text)]
@@ -494,6 +512,21 @@ def result_text(result):
     halves = ' / '.join(f'{"上半" if half == WASTES_UPPER else "下半"} {score}'
                         for half, score in result.halves.items() if score is not None)
     return f'{result.total} 分' + (f'({halves})' if halves else '') + (', 新纪录' if result.record else '')
+
+
+def merge_result(current, previous):
+    """结算页这次读的, 没读到的项用上次的补(半场分、总分、新纪录)。"""
+    if previous is None or current is None:
+        return current if current is not None else previous
+    halves = {**previous.halves, **{half: score for half, score in current.halves.items() if score is not None}}
+    return Result(total=current.total if current.total is not None else previous.total, halves=halves,
+                  record=current.record or previous.record, back=current.back)
+
+
+def result_settled(previous, current):
+    """结算页的分有往上滚的动画: 隔一会儿读的两次(补过的)总分、半场分都一样才算停了。"""
+    return (previous is not None and current is not None and current.total is not None
+            and (current.total, current.halves) == (previous.total, previous.halves))
 
 
 # ---------------- 信物一览 ----------------
@@ -599,14 +632,21 @@ def cell_token(cell, tokens):
     return find_token(cell.name, [token for token in tokens if token.tier == cell.tier])
 
 
+def picker_desc(rows):
+    """右边说明栏选中的那个的效果说明: 标题、「信物」两个字下面, 到「该信物在冥歌海墟中…」那行上面(再往下是故事)。"""
+    right = sorted((row for row in rows if row.x >= PICKER_TITLE_X), key=lambda row: (row.y, row.x))
+    stop = next((row.y for row in right if PICKER_USES_RE.search(_clean(row.text))), PICKER_DESC_Y[1])
+    return join_lines(row.text for row in right if PICKER_DESC_Y[0] <= row.y < stop)
+
+
 def gold_stale(picker, tokens):
-    """信物一览上的金色和记着的这期金色对不上(换期了, 或者还没读过属性): 要挨个点开重读。"""
+    """信物一览上的金色和记着的这期金色对不上(换期了, 或者还没读过名字): 要挨个点开重读。"""
     golds = [token for token in tokens if token.tier == GOLD]
     for cell in picker.cells:
         if cell.tier != GOLD or not normalize(cell.name):
             continue
         token = golds[cell.column] if cell.column < len(golds) else None
-        if token is None or token.element is None or not token.title:
+        if token is None or not token.title:
             return True
         if not normalize(token.title).startswith(normalize(cell.name)[:4]):
             return True
@@ -667,14 +707,26 @@ def resist_slots(level, detail):
             for half in WASTES_HALVES if half in detail.halves}
 
 
-def save_resist(resist, refresh=None, path=None, now=None):
-    """存打本时读到的每格抗性; refresh = 离刷新还有多久(读到了就记过期时间, 换期以后不用)。和存的合并。"""
+def feature_slots(level, detail):
+    """这一层读到的海域特性(上下半一样) -> {slot_id: 原文}; 没读到 {}。"""
+    if not detail.feature:
+        return {}
+    return {slot_id((MODE_WASTES, level, half)): detail.feature for half in WASTES_HALVES}
+
+
+def save_resist(resist, refresh=None, path=None, now=None, features=None):
+    """存打本时读到的每格抗性(和海域特性 features {slot_id: 原文}); refresh = 离刷新还有多久(读到了就记过期时间,
+    换期以后不用)。和存的合并。"""
     now = now or datetime.datetime.now()
     path = path or RESIST_FILE
-    stored = _read_resist_file(path)
+    stored = _fresh_levels(path, now)  # 上一期存的不合并进来(不然没重读的层会顶着新的过期时间)
     levels = stored.get('slots') if isinstance(stored.get('slots'), dict) else {}
     levels.update({slot: [element.name for element in elements] for slot, elements in resist.items()})
+    texts = stored.get('features') if isinstance(stored.get('features'), dict) else {}
+    texts.update({slot: text for slot, text in (features or {}).items() if text})
     data = {'slots': levels, 'expires': stored.get('expires')}
+    if texts:
+        data['features'] = texts
     if refresh is not None:
         data['expires'] = (now + refresh).isoformat(timespec='minutes')
     path = Path(path)
@@ -695,11 +747,9 @@ def _read_resist_file(path):
     return raw if isinstance(raw, dict) else {}
 
 
-def load_resist(path=None, now=None):
-    """{slot_id: (属性, …)}: 打本时读到的; 过了刷新时间(换期了)或没读过返回 {}。"""
-    path = path or RESIST_FILE
-    from src.char.BaseChar import Elements
-    raw = _read_resist_file(path)
+def _fresh_levels(path, now):
+    """存的每格抗性、海域特性那个文件(过了刷新时间 / 没读过 {})。"""
+    raw = _read_resist_file(path or RESIST_FILE)
     expires = raw.get('expires')
     if isinstance(expires, str):
         try:
@@ -707,6 +757,21 @@ def load_resist(path=None, now=None):
                 return {}
         except ValueError:
             return {}
+    return raw
+
+
+def load_features(path=None, now=None):
+    """{slot_id: 海域特性原文}: 打本时读到的; 换期了或没读过 {}。"""
+    texts = _fresh_levels(path, now).get('features')
+    if not isinstance(texts, dict):
+        return {}
+    return {slot: text for slot, text in texts.items() if isinstance(slot, str) and isinstance(text, str) and text}
+
+
+def load_resist(path=None, now=None):
+    """{slot_id: (属性, …)}: 打本时读到的; 过了刷新时间(换期了)或没读过返回 {}。"""
+    from src.char.BaseChar import Elements
+    raw = _fresh_levels(path, now)
     slots = raw.get('slots') if isinstance(raw.get('slots'), dict) else {}
     result = {}
     for slot, names in slots.items():
