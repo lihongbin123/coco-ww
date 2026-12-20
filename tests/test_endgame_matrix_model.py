@@ -67,8 +67,7 @@ ROWS = [
     (('Youhu', 'Yuanwu', 'Calcharo'), None, ('Youhu', 'Yuanwu', 'Calcharo'), KIND_FILL, 0, '通用强化',
      P(4, 0, 0.8658), P(4, 0, 0.8073), 1240),
 ]
-SOLVED = {(1, False): 4680, (2, False): 9159, (3, False): 20221, (4, False): 21220,
-          (1, True): 5667, (2, True): 13456, (3, True): 22241}
+SOLVED = {(1, False): 4680, (2, False): 9159, (3, False): 20221, (1, True): 5667, (2, True): 13456, (3, True): 22241}
 
 
 def season_records(key, when=None, ends=True):
@@ -185,21 +184,29 @@ class SeasonTest(unittest.TestCase):
     def test_multipliers(self):
         season = Season(enemies=ENEMIES)
         self.assertAlmostEqual(season.multiplier(1), 1.0)
-        self.assertAlmostEqual(season.multiplier(2), 1 + 0.25 / 3)
-        self.assertAlmostEqual(season.multiplier(4), 1.25)
-        self.assertAlmostEqual(season.multiplier(5), 1.25 + 0.25 / 3)
+        self.assertAlmostEqual(season.multiplier(2), 1.15)
+        self.assertAlmostEqual(season.multiplier(3), 1.25)
+        self.assertAlmostEqual(season.multiplier(6), 1.25)  # 第 3 轮以后不再涨
         season.multipliers[2] = 1.1  # 读到了按读到的
         self.assertAlmostEqual(season.multiplier(2), 1.1)
-        self.assertAlmostEqual(season.multiplier(3), 1.175)
+        season.multipliers[5] = 1.4  # 中间缺的照线性算, 比读到的都靠后的照最后一轮
+        self.assertAlmostEqual(season.multiplier(4), 1.325)
+        self.assertAlmostEqual(season.multiplier(7), 1.4)
 
     def test_default_points_and_scale(self):
         season = Season(enemies=ENEMIES)
-        self.assertEqual(season.full_points(3), 20221)
+        self.assertEqual(season.full_points(3), 20222)
         self.assertEqual(season.full_points(2, True), 13456)
-        self.assertAlmostEqual(season.full_points(4, True), 22241 * 21220 / 20221)
-        self.assertAlmostEqual(season.full_points(5), 21220 * 1.05)
+        # 第 4 轮起每往后一只(宝箱也算)多第 3 轮的 5%: 和社区「矩阵血量分数统计表」的数对得上
+        for round_, index, want in ((4, 0, 21233.8), (4, 1, 22244.9), (4, 3, 24267.2), (4, 4, 27798.9),
+                                    (5, 0, 26289.5), (9, 4, 55597.8)):
+            got = season.full_points(round_, ENEMIES[index].chest, index)
+            self.assertAlmostEqual(got, want, delta=want * 0.0005, msg=(round_, index))
+        self.assertAlmostEqual(season.full_hp(4, 0), 20222 * 1.05 / 1.25)
+        self.assertAlmostEqual(season.full_hp(4, 4), 22239 * 1.25 / (1.25 * 1.1))
         season.points[(1, False)] = 4680 * 2  # 新的一期第 1 轮血量翻倍: 没解出来的轮也照这个比例
-        self.assertAlmostEqual(season.full_points(3), 20221 * 2)
+        self.assertAlmostEqual(season.full_points(3), 20222 * 2)
+        self.assertAlmostEqual(season.full_points(5, False, 1), 20222 * 2 * 1.35)
 
     def test_walk(self):
         self.assertEqual(walk(P(1, 3, 0.8683), P(1, 4, 0.3276), 5),
@@ -229,6 +236,19 @@ class SeasonTest(unittest.TestCase):
         self.assertEqual(got.at(), (1, 0))
         self.assertEqual(advance(None, 673, season), (None, False))
 
+    def test_advance_in_late_rounds(self):
+        """第 4 轮起同一轮的怪血量不一样: 从第 4 轮第 1 只满血打 45000 分, 打死两只, 第 3 只掉一点。"""
+        season = Season(enemies=ENEMIES, points={key: float(value) for key, value in SOLVED.items()})
+        first, second, third = (season.full_points(4, False, index) for index in range(3))
+        got, solved = advance(P(4, 0, 1.0), 45000, season)
+        self.assertTrue(solved)  # 第 4 轮起的分值从第 3 轮来, 第 3 轮解出来了就算
+        self.assertEqual(got.at(), (4, 2))
+        self.assertAlmostEqual(got.hp, 1 - (45000 - first - second) / third)
+        whole = sum(season.full_points(4, enemy.chest, index) for index, enemy in enumerate(ENEMIES))
+        got, _solved = advance(P(4, 0, 1.0), whole + mm.CHEST_BONUS + 100, season)  # 打完第 4 轮(宝箱 +1000)
+        self.assertEqual(got.at(), (5, 0))
+        self.assertAlmostEqual(got.hp, 1 - 100 / season.full_points(5))
+
     def test_misread(self):
         count = len(ENEMIES)
         self.assertTrue(misread(P(2, 1, 0.15), P(2, 1, 0.6116), P(2, 1, 0.9864), count))  # 61% 读成 15%
@@ -241,6 +261,9 @@ class SeasonTest(unittest.TestCase):
         store, season = learned_store()
         for key, value in SOLVED.items():
             self.assertAlmostEqual(season.points[key], value, delta=value * 0.01)
+        # 最后 3 队打进了第 4 轮: 不单解, 算进第 3 轮(x1.05), 第 4 轮第 1 只和以前单解的 21220 差不多
+        self.assertEqual(sorted({round_ for round_, _chest in season.points}), [1, 2, 3])
+        self.assertAlmostEqual(season.full_points(4), 21220, delta=21220 * 0.01)
 
 
 class FightTest(unittest.TestCase):
@@ -337,6 +360,7 @@ class LearnTest(unittest.TestCase):
             path = Path(folder) / 'matrix_learn.json'
             store, season = learned_store(path)
             store.note_multiplier(season, 3, 1.2)
+            season.points[(4, False)] = 21224.8  # 12-20 以前第 4 轮单解单存过
             store.save()
             loaded = MatrixStore.load(path)
             self.assertEqual(len(loaded.records), len(ROWS))
@@ -344,6 +368,7 @@ class LearnTest(unittest.TestCase):
             self.assertEqual(again.enemies, ENEMIES)
             self.assertEqual(again.multipliers, {3: 1.2})
             self.assertAlmostEqual(again.points[(1, False)], 4680, delta=50)
+            self.assertNotIn((4, False), again.points)  # 读进来不要了, 第 4 轮起从第 3 轮算
             self.assertEqual(loaded.records[4].rover_form, Elements.WIND)
             self.assertEqual(loaded.records[8].templates, ('Chixia', 'Mortefi', 'Baizhi'))
             self.assertEqual(MatrixStore.load(Path(folder) / 'none.json').records, [])

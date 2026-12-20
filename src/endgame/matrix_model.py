@@ -4,9 +4,10 @@
 机制(12-14 在游戏里看的, 加上这期 14 队的挑战记录解出来的):
 - 每轮 5 只怪, 顺序固定、每轮一样, 最后一只是宝箱怪(这期「矩阵奇藏」: 伤害按 1.1 倍算分, 打死 +1000)。
   打完 5 只进下一轮, 血量跨队继承(没打死的下一队接着打)。
-- 得分 = 打掉的血 x 这轮的得分倍率: 每只怪满血值多少分(P)越往后越高(这期 boss 4680 / 9159 / 20221 / 21220,
-  宝箱 5667 / 13456 / 22241, 每轮几只 boss 一样), 一支队一局打出的伤害差不多是定的, 所以越往后打掉的血越少,
-  但同样的伤害因为倍率(第 4 轮 1.25)值的分更多; 每打死一只还要等下一只出来、走过去(KILL_OVERHEAD)。
+- 得分 = 打掉的血 x 这轮的得分倍率: 每只怪满血值多少分(P)越往后越高(前 3 轮 boss 4680 / 9158 / 20222,
+  宝箱 5665 / 13456 / 22239, 同一轮的 boss 一样; 第 4 轮起每往后一只多第 3 轮的 5%, 见 late_factor),
+  一支队一局打出的伤害差不多是定的, 所以越往后打掉的血越少, 但同样的伤害因为倍率(1 / 1.15 / 1.25, 第 3 轮以后
+  不再涨)值的分更多; 每打死一只还要等下一只出来、走过去(KILL_OVERHEAD)。
   所以弱队先上、强队放后面总分高(用户说的经验也是这样: 命座低的、老角色的队先上)。
 - 怪「X抗性」: 主C是这个属性的队伤害打折(RESIST_FACTOR)。怪的「推荐特性」(谐度破坏 / 异常效应 / 同奏 /
   声骸技能 / 通用体系)和队伍的体系对上了打得多(怪身上有对应的增伤词条, SYSTEM_FACTOR)。
@@ -275,14 +276,17 @@ def find_enemy(enemies, name, start=0):
 
 CHEST_SCORE = 1.1  # 宝箱怪伤害按 1.1 倍算分
 CHEST_BONUS = 1000  # 打死宝箱怪加的分
-# 每只怪满血值多少分(含倍率): 这期 14 队记录解出来的, 新的一期先拿它当底, 打了几队以后按记录解
+# 每只怪满血值多少分(含倍率, 不含打死宝箱的奖励): 游戏表里只写了前 3 轮(nanoka 的 newtower 数据, 14~20 期都一样,
+# 和 12-14 的记录解出来的对得上), 新的一期先拿它当底, 打了几队以后按记录解
 DEFAULT_POINTS = {
-    False: {1: 4680.0, 2: 9159.0, 3: 20221.0, 4: 21220.0},
-    True: {1: 5667.0, 2: 13456.0, 3: 22241.0},
+    False: {1: 4680.0, 2: 9158.0, 3: 20222.0},
+    True: {1: 5665.0, 2: 13456.0, 3: 22239.0},
 }
-DEFAULT_MULTIPLIERS = {1: 1.0, 4: 1.25}  # 读到过的得分倍率; 中间的轮照线性算, 编队页每队都读
-MULTIPLIER_STEP = 0.25 / 3
-LATE_GROWTH = 1.05  # 没见过的轮: 满血分数每轮再涨这么多
+TABLE_ROUNDS = 3
+# 第 4 轮起循环: 每往后一只(宝箱也算)血量多第 3 轮的这么多, 第 4 轮 x1.05 / 1.10 / … / 1.25, 第 5 轮从 x1.30 接着涨
+# (社区的「矩阵血量分数统计表」; 第 4 轮第 1 只和 12-14 记录解出来的对得上, 后面几只还没有记录核对过)
+LATE_STEP = 0.05
+DEFAULT_MULTIPLIERS = {1: 1.0, 2: 1.15, 3: 1.25}  # 得分倍率, 编队页每队都读、读到的为准; 第 3 轮以后不再涨
 
 
 @dataclass(frozen=True)
@@ -296,26 +300,21 @@ class Progress:
         return self.round, self.index
 
 
-def default_points(round_, chest=False):
-    boss = DEFAULT_POINTS[False]
+def table_round(round_):
+    """这一轮的满血分值照表里哪一轮的算: 第 4 轮起都从第 3 轮涨。"""
+    return min(max(1, round_), TABLE_ROUNDS)
 
-    def boss_at(number):
-        if number in boss:
-            return boss[number]
-        if number < min(boss):
-            return boss[min(boss)]
-        last = max(boss)
-        return boss[last] * LATE_GROWTH ** (number - last)
 
-    if not chest:
-        return boss_at(round_)
-    table = DEFAULT_POINTS[True]
-    if round_ in table:
-        return table[round_]
-    if round_ < min(table):
-        return table[min(table)]
-    last = max(table)
-    return table[last] * boss_at(round_) / boss_at(last)
+def late_factor(round_, index, count):
+    """第 round_ 轮第 index 只(0 起, 一轮 count 只)的满血分值是第 3 轮同一类怪的几倍: 前 3 轮 1。"""
+    if round_ <= TABLE_ROUNDS:
+        return 1.0
+    return 1 + LATE_STEP * ((round_ - TABLE_ROUNDS - 1) * max(1, count) + index + 1)
+
+
+def default_points(round_, chest=False, index=0, count=5):
+    """默认的满血分值(含倍率): 前 3 轮查表, 之后照第 3 轮乘 late_factor。"""
+    return DEFAULT_POINTS[bool(chest)][table_round(round_)] * late_factor(round_, index, count)
 
 
 def season_key(enemies):
@@ -412,6 +411,7 @@ class Season:
         return [parse_card(title, self.cards[title]) for title in names]
 
     def multiplier(self, round_):
+        """第 round_ 轮的得分倍率: 读到的为准, 没读到的用默认的; 中间缺的照线性算, 比知道的都靠后的照最后一轮。"""
         known = dict(DEFAULT_MULTIPLIERS)
         known.update(self.multipliers)
         if round_ in known:
@@ -421,29 +421,29 @@ class Season:
         if lower and upper:
             low, high = lower[-1], upper[0]
             return known[low] + (known[high] - known[low]) * (round_ - low) / (high - low)
-        if lower:
-            last = lower[-1]
-            slope = MULTIPLIER_STEP
-            if len(lower) > 1:
-                slope = min(MULTIPLIER_STEP, max(0.0, (known[last] - known[lower[-2]]) / (last - lower[-2])))
-            return known[last] + slope * (round_ - last)
-        first = upper[0]
-        return max(1.0, known[first] - MULTIPLIER_STEP * (first - round_))
+        return known[lower[-1]] if lower else known[upper[0]]
 
     def scale(self):
         """解出来的分值比默认的大多少(没解出来的轮照这个比例估)。"""
-        ratios = [value / default_points(round_, chest) for (round_, chest), value in self.points.items() if value > 0]
+        ratios = [value / default_points(round_, chest) for (round_, chest), value in self.points.items()
+                  if value > 0 and round_ <= TABLE_ROUNDS]
         return math.exp(sum(math.log(ratio) for ratio in ratios) / len(ratios)) if ratios else 1.0
 
-    def full_points(self, round_, chest=False):
-        """第 round_ 轮一只怪满血值多少分(含倍率)。"""
-        value = self.points.get((round_, bool(chest)))
-        return value if value else default_points(round_, chest) * self.scale()
+    def solved(self, round_, chest=False):
+        """这只怪的满血分值是不是从记录解出来的(第 4 轮起看第 3 轮的)。"""
+        return (table_round(round_), bool(chest)) in self.points
 
-    def full_hp(self, round_, enemy):
-        """满血折成「倍率 1、不加成」的分: 打掉它要花这么多实力。"""
+    def full_points(self, round_, chest=False, index=0):
+        """第 round_ 轮第 index 只(0 起; 第 4 轮起才有分别)满血值多少分(含倍率, 不含打死宝箱的奖励)。"""
+        base = table_round(round_)
+        value = self.points.get((base, bool(chest))) or default_points(base, chest) * self.scale()
+        return value * late_factor(round_, index, len(self.enemies))
+
+    def full_hp(self, round_, index):
+        """第 round_ 轮第 index 只满血折成「倍率 1、不加成」的分: 打掉它要花这么多实力。"""
+        enemy = self.enemies[index]
         bonus = CHEST_SCORE if enemy.chest else 1.0
-        return self.full_points(round_, enemy.chest) / (self.multiplier(round_) * bonus)
+        return self.full_points(round_, enemy.chest, index) / (self.multiplier(round_) * bonus)
 
     def label(self, progress):
         """「第3轮 达妮娅 剩64%」"""
@@ -470,8 +470,8 @@ def advance(start, points, season):
     left, solved = float(points), True
     for _ in range(MAX_ADVANCE):
         chest = season.enemies[index].chest
-        solved = solved and (round_, chest) in season.points
-        full = season.full_points(round_, chest)
+        solved = solved and season.solved(round_, chest)
+        full = season.full_points(round_, chest, index)
         if full <= 0:
             return None, False
         cost = hp * full
@@ -571,8 +571,8 @@ def fight(strength, profile, start, season, resist=True):
             break
         enemy = enemies[index]
         rate = affinity(profile, enemy, resist)
-        full = season.full_hp(round_, enemy)
-        value = season.full_points(round_, enemy.chest)
+        full = season.full_hp(round_, index)
+        value = season.full_points(round_, enemy.chest, index)
         need = hp * full / rate
         if budget < need:
             dealt = budget * rate / full
@@ -629,8 +629,9 @@ class _Board:
     def row(self, round_):
         """这一轮每只怪 (满血要花的实力, 满血值的分, 打死的奖励)。"""
         if round_ not in self.rows:
-            self.rows[round_] = [(self.season.full_hp(round_, enemy), self.season.full_points(round_, enemy.chest),
-                                  CHEST_BONUS if enemy.chest else 0) for enemy in self.season.enemies]
+            self.rows[round_] = [
+                (self.season.full_hp(round_, index), self.season.full_points(round_, enemy.chest, index),
+                 CHEST_BONUS if enemy.chest else 0) for index, enemy in enumerate(self.season.enemies)]
         return self.rows[round_]
 
     def play(self, team, state):
@@ -970,7 +971,8 @@ class MatrixStore:
             try:
                 season = Season(enemies=tuple(_enemy_from(enemy) for enemy in item['enemies']),
                                 points={(int(round_), bool(chest)): float(value)
-                                        for round_, chest, value in item.get('points', ())},
+                                        for round_, chest, value in item.get('points', ())
+                                        if int(round_) <= TABLE_ROUNDS},  # 第 4 轮起从第 3 轮算(以前单存过)
                                 multipliers={int(round_): float(value)
                                              for round_, value in (item.get('multipliers') or {}).items()},
                                 seen=str(item.get('seen') or ''),
@@ -1095,7 +1097,9 @@ class MatrixStore:
             coefficients, bonus = {}, 0.0
             for round_, index, before, after in path:
                 chest = season.enemies[index].chest
-                coefficients[(round_, chest)] = coefficients.get((round_, chest), 0.0) + max(0.0, before - after)
+                key = table_round(round_), chest  # 第 4 轮起的怪是第 3 轮的 late_factor 倍, 一起解第 3 轮的
+                coefficients[key] = coefficients.get(key, 0.0) + max(0.0, before - after) * late_factor(
+                    round_, index, count)
                 if chest and after <= 0:
                     bonus += CHEST_BONUS
             coefficients = {key: value for key, value in coefficients.items() if value > 1e-4}
