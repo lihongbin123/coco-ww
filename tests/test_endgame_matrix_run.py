@@ -2243,7 +2243,8 @@ class ResultCheckTest(unittest.TestCase):
 
 
 class RestartFightTest(unittest.TestCase):
-    """有人倒了: 场内 esc 菜单点「重新挑战」, 确认框照字判断(矩阵场内菜单还没实机看过, 照深塔的)。"""
+    """有人倒了: 场内 esc 菜单点「重新挑战」, 确认框照字判断; 按 esc 以前先记成脱战(菜单挡住 HUD, 按键后的等待会当成脱战
+    抛出来, 12-20 实机)。"""
 
     def restart(self, menus, dialog=(), hud=(), screen=None):
         """menus: 每按一次 esc 菜单里找到的「重新挑战」(空 = 没找到); hud: 没找到时队伍 HUD 在不在(在 = 还在场内);
@@ -2259,8 +2260,9 @@ class RestartFightTest(unittest.TestCase):
             name='自动矩阵', info_set=lambda *args: None, send_key=lambda key, after_sleep=0: calls.append(key),
             wait_ocr=lambda *args, **kwargs: next(menus, []), in_team=lambda: (next(hud, False), 0, 3),
             capture=lambda tag: calls.append(tag), click_box=lambda box, after_sleep=0: calls.append(box.name),
-            next_frame=lambda: None, ocr=lambda *args, **kwargs: list(screen), sleep=sleep, log_info=logs.append)
-        bind(task, 'confirm_restart', 'on_result_page')
+            next_frame=lambda: None, ocr=lambda *args, **kwargs: list(screen), sleep=sleep, log_info=logs.append,
+            reset_to_false=lambda reason='': calls.append('脱战'))
+        bind(task, 'confirm_restart', 'on_result_page', 'pause_combat_checks')
         with mock.patch('src.task.MatrixTask.time.time', side_effect=lambda: now[0]):
             done = MatrixTask.restart_fight(task, MatrixJob(MATRIX_SINGULARITY, 3, FIRE))
         return done, calls, logs
@@ -2270,10 +2272,10 @@ class RestartFightTest(unittest.TestCase):
 
     def test_menu_and_confirm(self):
         done, calls, logs = self.restart([self.MENU], self.ASK)
-        self.assertEqual((done, calls), (True, ['esc', '3_pause_menu', '重新挑战', 'restart_dialog', '确认']))
+        self.assertEqual((done, calls), (True, ['脱战', 'esc', '3_pause_menu', '重新挑战', 'restart_dialog', '确认']))
         self.assertIn('确认', logs[-1])
         done, calls, _logs = self.restart([self.MENU])  # 没弹确认框: 当点上了(进场交给 wait_arena)
-        self.assertEqual((done, calls), (True, ['esc', '3_pause_menu', '重新挑战']))
+        self.assertEqual((done, calls), (True, ['脱战', 'esc', '3_pause_menu', '重新挑战']))
 
     def test_never_clears_other_records(self):
         ask = [text('重新挑战并保存挑战结果后将重置当前队伍和当前队伍之后的所有记录，是否继续', 0.5, 0.45),
@@ -2284,19 +2286,30 @@ class RestartFightTest(unittest.TestCase):
 
     def test_no_restart_in_menu(self):
         # 菜单开着(HUD 不在)、里面没有重新挑战: 关掉菜单, 这一局接着打
-        self.assertEqual(self.restart([[]], hud=(False,))[:2], (False, ['esc', 'unknown_pause_menu', 'esc']))
+        self.assertEqual(self.restart([[]], hud=(False,))[:2], (False, ['脱战', 'esc', 'unknown_pause_menu', 'esc']))
         # 第一下 esc 关掉的是复苏道具框(还在场内): 再按一次就出菜单
         done, calls, _logs = self.restart([[], self.MENU], self.ASK, hud=(True,))
-        self.assertEqual((done, calls[:4]), (True, ['esc', 'esc', '3_pause_menu', '重新挑战']))
+        self.assertEqual((done, calls[:5]), (True, ['脱战', 'esc', 'esc', '3_pause_menu', '重新挑战']))
         # 按两次都还在场内: 不重开
-        self.assertEqual(self.restart([[], []], hud=(True, True))[:2], (False, ['esc', 'esc', 'unknown_pause_menu']))
+        self.assertEqual(self.restart([[], []], hud=(True, True))[:2], (False, ['脱战', 'esc', 'esc', 'unknown_pause_menu']))
+
+    def test_leave_arena_clears_combat_first(self):
+        """没打成要离场: 也是先记成脱战再按 esc, 点「返回」。"""
+        calls = []
+        task = SimpleNamespace(send_key=lambda key, after_sleep=0: calls.append(key),
+                               wait_ocr=lambda *args, **kwargs: [text('返回', 0.33, 0.63)], capture=calls.append,
+                               click_box=lambda box, after_sleep=0: calls.append(box.name), log_info=lambda message: None,
+                               read_page=lambda: Page(PAGE_WORLD), reset_to_false=lambda reason='': calls.append('脱战'))
+        bind(task, 'pause_combat_checks')
+        self.assertTrue(MatrixTask.leave_arena(task))
+        self.assertEqual(calls, ['脱战', 'esc', '返回'])
 
     def test_result_page_restart_not_clicked(self):
         """按 esc 的时候正好打完了: 找到的是结算页左下的「重新挑战」(重打这一队), 不点。"""
         result_page = [text('队伍得分', y=0.2), text('6264', y=0.25), text('当前总积分', y=0.3),
                        text('182814', y=0.35)]
         done, calls, logs = self.restart([self.MENU], screen=result_page)
-        self.assertEqual((done, calls), (False, ['esc']))
+        self.assertEqual((done, calls), (False, ['脱战', 'esc']))
         self.assertIn('已经出结算页了', logs[-1])
 
 

@@ -1836,9 +1836,11 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
     def restart_fight(self, job):
         """场内 esc 出菜单点「重新挑战」, 弹确认框就确认(写着会清掉别的队记录的取消), 回到进场那一步(之后 wait_arena)。
         返回点上了没有; 菜单里没有「重新挑战」就关掉菜单返回 False(还在场内)。
-        矩阵场内这个菜单还没实机看过: 照深塔的(深塔场内 esc 菜单有「返回」「重新挑战」, 框架 restart_combat_in_abyss
-        也是这么点的); 第一下 esc 可能先关掉了「使用复苏道具」框, 还在场内就再按一次。"""
+        矩阵场内 esc 出来的是「提示」框(12-20 实机): 「【返回】将清空当前进度并结束挑战, 【重新挑战】将重开当前队伍的挑战」,
+        左「返回」右「重新挑战」, 点了再弹「是否以当前队伍配置重新进行挑战」(确认); 第一下 esc 可能先关掉了
+        「使用复苏道具」框, 还在场内就再按一次。"""
         self.info_set(self.name, f'{job.label} 有人倒了, 重开')
+        self.pause_combat_checks('matrix pause menu: restart')
         button = None
         for _ in range(2):
             self.send_key('esc', after_sleep=1.5)
@@ -1961,8 +1963,15 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
         elif page.kind == PAGE_OVERWRITE:
             self.cancel_overwrite()
 
+    def pause_combat_checks(self, reason):
+        """场内要按 esc 开菜单了: 先记成脱战。菜单挡住队伍 HUD, 还记着在打的话, 按键后的等待(sleep_check)会当成脱战
+        抛出来(12-20 实机: 重开时按了 esc 就报「sleep check not in combat」, 任务直接停了); 框架的
+        restart_combat_in_abyss 也是先这么做。重开以后 start_round 照常重新开战。"""
+        self.reset_to_false(reason=reason)
+
     def leave_arena(self):
         """场内 esc 出菜单, 点退出/返回, 有确认框就确认(写着重新挑战/重置的不点)。"""
+        self.pause_combat_checks('matrix pause menu: leave')
         self.send_key('esc', after_sleep=1.5)
         button = self.wait_ocr(*PAUSE_MENU_BOX, match=EXIT_TEXT, time_out=4, name='matrix_pause_return')
         if not button:
