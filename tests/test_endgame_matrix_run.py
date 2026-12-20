@@ -1231,7 +1231,7 @@ class StartPressTest(unittest.TestCase):
             get_abyss_remaining_time=lambda force=False: timer(clock[0]), find_start_marker=None,
             walk_to_box=lambda *args, **kwargs: calls.append('走过去') or walk)
         bind(task, 'press_start', 'start_confirmed')
-        with mock.patch('src.task.MatrixTask.time', SimpleNamespace(time=lambda: clock[0])):
+        with mock.patch('src.task.arena_common.time', SimpleNamespace(time=lambda: clock[0])):  # 深塔、海墟共用这份
             pressed = task.press_start()
         return pressed, calls, presses[0]
 
