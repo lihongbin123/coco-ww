@@ -1615,6 +1615,28 @@ class MainRowTest(unittest.TestCase):
         self.assertIsNone(find_team_row(MAIN_ROWS, 15))  # 空队(没得分)
         self.assertIsNone(find_team_row(MAIN_ROWS, 16))
         self.assertIsNone(find_team_row(MAIN_ROWS[:12], 14))
+        self.assertEqual(find_team_row(MAIN_ROWS, 14, 1240).name, '14')
+        self.assertEqual(find_team_row(MAIN_ROWS, 14, 9999).name, '14')  # 记着的分不对, 但队号读出来正是它
+        self.assertIsNone(find_team_row(MAIN_ROWS, 13, 641))
+
+    def test_find_low_team_row(self):
+        """队号 01~09 读不稳(12-14 实机: 「06」读成「0」、「08」整个读丢、「09」拆成「0」「9」两块), 按得分框认最下面那行。"""
+        rows = [
+            text('0', 0.468, 0.28), text('+558', 0.895, 0.28),
+            text('7', 0.474, 0.387), text('+2706', 0.895, 0.387),
+            text('+2084', 0.895, 0.494),
+            text('0', 0.462, 0.601), text('9', 0.476, 0.601), text('+4536', 0.895, 0.601),
+            text('10 ·', 0.462, 0.707),
+        ]
+        self.assertEqual(find_team_row(rows, 9, 4536).name, '9')
+        self.assertEqual(find_team_row(rows, 9).name, '9')
+        self.assertIsNone(find_team_row(rows, 8, 2084))  # 下面还有打过的第 9 队
+        self.assertIsNone(find_team_row(rows, 10, 4536))  # 空队
+        dropped = rows[:5]  # 第 8 队是最后打的, 队号整个读丢
+        row = find_team_row(dropped, 8, 2084)
+        self.assertEqual(row.name, '+2084')
+        self.assertIsNone(find_team_row(dropped, 8, 2706))  # 得分对不上、队号也没读出来: 不点
+        self.assertIsNone(find_team_row([text('11 ·', 0.468, 0.28), text('+46718', 0.89, 0.28)], 1, 46718))
 
     def test_rechallenge(self):
         """从下一队的编队页: 关掉回主页 → 点第 14 队那行 → 右下「重新挑战」→ 提示写着保存了才清记录 → 确认。"""

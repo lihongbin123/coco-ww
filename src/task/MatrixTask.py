@@ -2196,7 +2196,8 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
             self.click_ref(*CLOSE_REF, after_sleep=2)
         if self.wait_page(lambda page: page.kind == PAGE_MAIN, time_out=8) is None:
             return False
-        row = find_team_row(self.ocr(*MAIN_LIST_BOX, name='matrix_main_list') or [], slot.number)
+        row = find_team_row(self.ocr(*MAIN_LIST_BOX, name='matrix_main_list') or [], slot.number,
+                            getattr(slot, 'best_score', None))
         if row is None:
             self.capture(f'{slot.number}_no_row')
             self.log_info(f'{slot.label}: 主页列表里没认出这一行(或者它下面还有打过的队), 不重打')

@@ -218,21 +218,33 @@ ROW_LABEL_RE = re.compile(r'^\s*[\[(（]?\s*(\d{1,2})\s*[)）\]]?\s*[·.・‧�
 ROW_SCORE_RE = re.compile(r'^\s*[+＋]\s*(\d{1,7})\s*$')
 
 
-def find_team_row(texts, number):
-    """矩阵主页右边队伍列表的 OCR 框 -> 第 number 队那一行的队号框(点它选中这一行); 找不到、这一行没有得分(没打过),
-    或者它下面还有打过的队(重新挑战保存后会被清掉)都返回 None。行: 左边队号「14 ·」, 右边「+1240」。"""
+SURE_LABEL = 10  # 主页队号两位数的读得稳; 01~09 常读丢、读成「0」、只剩个位或拆成「0」「8」两块(12-14 实机)
+
+
+def find_team_row(texts, number, score=None):
+    """矩阵主页右边队伍列表的 OCR 框 -> 第 number 队那一行的一个框(点它的高度选中这一行); 找不到、这一行没有得分(没打过),
+    或者它下面还有打过的队(重新挑战保存后会被清掉)都返回 None。行: 左边队号「14 ·」, 右边「+1240」。
+    只找最后打的那队: 有得分的最下面那行(列表打开时滚在最底)。右边得分每屏都读得对, 队号 01~09 读不稳, 所以按得分框认行:
+    那一行读到两位数队号又不是 number 就不是; 给了 score(这个位置的记录分)的话, 得分要对得上(差 1 分以内),
+    对不上时队号要正好读出 number 才算。点错行也不要紧: 编队页还会核对队号和当前队伍得分(MatrixTask.back_to_slot)。"""
     labels = [(int(match[1]), box) for box in texts if (match := ROW_LABEL_RE.match(_clean(box.name)))]
-    scores = [box for box in texts if ROW_SCORE_RE.match(_clean(box.name))]
-
-    def scored(label):
-        return any(abs(_middle_y(box) - _middle_y(label)) <= max(box.height, label.height) for box in scores)
-
-    target = next((box for value, box in labels if value == number), None)
-    if target is None or not scored(target):
+    scores = [(int(match[1]), box) for box in texts if (match := ROW_SCORE_RE.match(_clean(box.name)))]
+    if not scores:
         return None
-    if any(value > number and scored(box) for value, box in labels):
+
+    def same_row(first, second):
+        return abs(_middle_y(first) - _middle_y(second)) <= max(first.height, second.height)
+
+    value, bottom = max(scores, key=lambda item: _middle_y(item[1]))
+    read = [(label, box) for label, box in labels if same_row(box, bottom)]
+    if any(label >= SURE_LABEL and label != number for label, _box in read):
         return None
-    return target
+    if any(label == number >= SURE_LABEL and not same_row(box, bottom) for label, box in labels):
+        return None  # 这一队下面还有打过的队
+    named = next((box for label, box in read if label == number), None)
+    if score is not None and abs(value - score) > 1 and named is None:
+        return None
+    return named or bottom
 
 
 # ---------------- 打差了重打 / 换队 ----------------
