@@ -9,8 +9,9 @@
   一支队一局打出的伤害差不多是定的, 所以越往后打掉的血越少, 但同样的伤害因为倍率(1 / 1.15 / 1.25, 第 3 轮以后
   不再涨)值的分更多; 每打死一只还要等下一只出来、走过去(KILL_OVERHEAD)。
   所以弱队先上、强队放后面总分高(用户说的经验也是这样: 命座低的、老角色的队先上)。
-- 怪「X抗性」: 主C是这个属性的队伤害打折(RESIST_FACTOR)。怪的「推荐特性」(谐度破坏 / 异常效应 / 同奏 /
-  声骸技能 / 通用体系)和队伍的体系对上了打得多(怪身上有对应的增伤词条, SYSTEM_FACTOR)。
+- 怪「X抗性」: 主C是这个属性的队伤害打折(RESIST_FACTOR)。怪身上的词条(受伤降低、被谐度破坏 / 异常效应 / 同奏 /
+  声骸叠层加伤)按队伍的伤害构成拆成每队的系数(matrix_affixes, 每期在编队页读一次); 没读到词条的怪照「推荐特性」
+  (谐度破坏 / 异常效应 / 同奏 / 声骸技能 / 通用体系)和队伍的体系对上了打得多(SYSTEM_FACTOR)。
 - 每期一批角色有「共鸣者强化」(最终伤害 +20~25%、全队某属性加成、多 1 点疲劳; boost_factor): 记录先折掉当期的
   强化再学, 排先后时乘上这期的。
 
@@ -45,6 +46,7 @@ from src.endgame.axis_catalog import (
 )
 from src.endgame.characters import CHEAP_CHAINS, ELEMENT_ZH, FOUR_STARS, ROVER, team_modes, team_zh
 from src.endgame.damage_profile import own_chain, team_chain, team_damage
+from src.endgame.matrix_affixes import affix_gain, parse_affix
 from src.endgame.matrix_cards import card_gain, parse_card, rank_cards, signature
 from src.endgame.planner import counted_chain, member_profile, release_rank, team_element
 
@@ -400,10 +402,22 @@ class Season:
     seen: str = ''  # 第一次读到这期的日期
     boosts: dict | None = None
     cards: dict = field(default_factory=dict)  # 这期增幅回路 {卡名: 说明}(增幅回路页读的)
+    affixes: dict | None = None  # 这期每只怪的词条 {怪名: {词条名: 说明}}(编队页点开读的); None = 还没读过
 
     @property
     def key(self):
         return season_key(self.enemies)
+
+    def affix_of(self, enemy):
+        """这只怪的词条拆出来的 matrix_affixes.Affix; 这期没读过它的词条 None(照推荐体系算)。"""
+        texts = (self.affixes or {}).get(enemy.name)
+        if texts is None:
+            return None
+        cache = self.__dict__.setdefault('_affix_cache', {})
+        key = enemy.name, tuple(texts.values())
+        if key not in cache:
+            cache[key] = parse_affix(texts.values())
+        return cache[key]
 
     def card_list(self, titles=None):
         """这期读到过说明的卡 -> [matrix_cards.Card]; titles 只要这几张(按给的顺序, 没存过说明的跳过)。"""
@@ -529,17 +543,32 @@ class TeamProfile:
     prior: float = 0.0
     seen: int = 0  # 学到了几条这队的记录
     candidate: object = None
+    damage: object = None  # 伤害构成(damage_profile.TeamDamage, 拆怪的词条用); None 按队员现算
+
+    def affix_gain(self, enemy, affix):
+        """这队打这只怪, 词条让伤害乘多少(一队算一次)。"""
+        cache = self.__dict__.setdefault('_affix_gains', {})
+        key = enemy.name, affix
+        if key not in cache:
+            if self.damage is None:
+                self.damage = team_damage(self.members, self.rover_form)
+            cache[key] = affix_gain(affix, self.damage)
+        return cache[key]
 
     @property
     def label(self):
         return team_zh(self.members, self.rover_form)
 
 
-def affinity(profile, enemy, resist=True):
-    """这队打这只怪的伤害系数: 主C属性被抗打折, 体系对上怪的推荐体系加成。"""
+def affinity(profile, enemy, resist=True, season=None):
+    """这队打这只怪的伤害系数: 主C属性被抗打折; 这期读到了这只怪的词条按词条算(matrix_affixes), 没读到按体系对上
+    怪的推荐体系加成。"""
     factor = 1.0
     if resist and profile.element is not None and profile.element in enemy.resisted:
         factor *= RESIST_FACTOR
+    affix = season.affix_of(enemy) if season is not None else None
+    if affix is not None:
+        return factor * profile.affix_gain(enemy, affix)
     if enemy.system and enemy.system != SYS_GENERAL:
         weight = dict(profile.systems).get(enemy.system, 0.0)
         factor *= 1 + (SYSTEM_FACTOR - 1) * weight
@@ -570,7 +599,7 @@ def fight(strength, profile, start, season, resist=True):
         if budget <= 0:
             break
         enemy = enemies[index]
-        rate = affinity(profile, enemy, resist)
+        rate = affinity(profile, enemy, resist, season)
         full = season.full_hp(round_, index)
         value = season.full_points(round_, enemy.chest, index)
         need = hp * full / rate
@@ -622,7 +651,7 @@ class _Board:
     def __init__(self, teams, start, season, resist):
         self.season, self.count, self.rows = season, len(season.enemies), {}
         self.teams = [(max(0.0, float(team.strength)), team.strength * KILL_OVERHEAD,
-                       [affinity(team, enemy, resist) for enemy in season.enemies]) for team in teams]
+                       [affinity(team, enemy, resist, season) for enemy in season.enemies]) for team in teams]
         # 打到哪、前面几队的总分: (第几轮, 第几只, 剩的血, 总分)
         self.start = start.round, min(max(0, start.index), self.count - 1), min(1.0, max(0.0, start.hp)), 0.0
 
@@ -935,6 +964,13 @@ def _enemy_from(data):
                  str(data.get('system') or ''), bool(data.get('chest')))
 
 
+def _affixes_from(data):
+    if not isinstance(data, dict):
+        return None
+    return {str(name): {str(title): str(text) for title, text in texts.items() if title and text}
+            for name, texts in data.items() if name and isinstance(texts, dict)}
+
+
 def _boosts_from(data):
     if not isinstance(data, dict):
         return None
@@ -978,7 +1014,8 @@ class MatrixStore:
                                 seen=str(item.get('seen') or ''),
                                 boosts=_boosts_from(item.get('boosts')),
                                 cards={str(title): str(text) for title, text in (item.get('cards') or {}).items()
-                                       if title and text})
+                                       if title and text},
+                                affixes=_affixes_from(item.get('affixes')))
             except (KeyError, TypeError, ValueError):
                 continue
             if season.enemies:
@@ -1003,6 +1040,7 @@ class MatrixStore:
                     name: [boost.final, boost.team, boost.team_kind, boost.fatigue]
                     for name, boost in sorted(season.boosts.items())},
                 'cards': dict(season.cards),
+                'affixes': season.affixes,
             } for season in self.seasons.values()],
             'records': [record.to_dict() for record in self.records[-RECORD_LIMIT:]],
         }
@@ -1049,6 +1087,16 @@ class MatrixStore:
         """记下这期的共鸣者强化 {类名: Boost}; 这期的记录按它重新折算。"""
         season.boosts = dict(boosts)
         self._observed = None
+
+    def set_affixes(self, season, affixes):
+        """记下这期怪的词条 {怪名: {词条名: 说明}}(和存过的合并, 一只怪整只换); 这期的记录按它重新算。返回有没有变。"""
+        merged = dict(season.affixes or {})
+        merged.update({name: dict(texts) for name, texts in affixes.items() if name})
+        if merged == season.affixes:
+            return False
+        season.affixes = merged
+        self._observed = None
+        return True
 
     def set_cards(self, season, texts):
         """记下这期增幅回路的说明 {卡名: 说明}(和存过的合并); 这期的记录按带的卡重新折算。返回有没有变。"""
@@ -1135,11 +1183,12 @@ class MatrixStore:
             season = self.seasons.get(record.season)
             if season is None or record.points <= 0 or record.skip:
                 continue
-            profile = TeamProfile(record.key, record.members, record.rover_form,
-                                  team_element(record.members, record.rover_form),
-                                  team_systems(record.members, record.rover_form, record.modes))
             # 当期的共鸣者强化、带的增幅回路折掉: 学的是不带强化、不带卡的实力
             lead = _recorded_lead(record)
+            profile = TeamProfile(record.key, record.members, record.rover_form,
+                                  team_element(record.members, record.rover_form),
+                                  team_systems(record.members, record.rover_form, record.modes),
+                                  damage=team_damage(record.members, record.rover_form, record.modes, lead))
             strength = infer_strength(record.points, profile, record.start, season) / boost_factor(
                 record.members, season.boosts, record.rover_form, _RecordRoster(record))
             strength /= recorded_card_gain(record, season, lead)
@@ -1258,7 +1307,8 @@ class MatrixStore:
         strength *= self.card_choice(members, rover_form, modes, cards, card, roster, templates, learned=not even,
                                      code=code)[1]
         return TeamProfile(key, members, rover_form, team_element(members, rover_form),
-                           team_systems(members, rover_form, modes), strength, prior, len(own), candidate)
+                           team_systems(members, rover_form, modes), strength, prior, len(own), candidate,
+                           team_damage(members, rover_form, modes, lead))
 
     def replay_spread(self, key=None):
         """同一队带同一张卡在同一个位置再打一局, 分上下浮动多少(对数标准差)。看记录里同一期、同一个开打位置、同一队、

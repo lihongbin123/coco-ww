@@ -78,6 +78,7 @@ from src.endgame.matrix_run import (
 from src.endgame.matrix_buffs import (
     load_titles, resolve, save_titles, stored_choice, texts_from_boxes, titles_from_boxes,
 )
+from src.endgame.matrix_affixes import chip_titles
 from src.endgame.matrix_cards import close_second, describe_ranking, parse_card
 from src.endgame.matrix_model import (
     FightRecord, MatrixState, MatrixStore, Progress, advance, broken, card_for, find_enemy, lead_of, misread,
@@ -112,6 +113,14 @@ ENEMY_BOX = (0.44, 0.06, 0.70, 0.21)  # 怪的名字和「热熔抗性」
 ROUND_BOX = (0.03, 0.63, 0.30, 0.72)  # 「第1轮 得分倍率:1.00」
 ENEMY_PANEL_BOX = (0.44, 0.33, 0.92, 0.60)  # 怪名下面: 危机演进几个词条、「推荐特性 声骸技能体系」(12-14 实机)
 STRIP_BOX = (0.05, 0.73, 0.43, 0.88)  # 左下怪头像条: 选中那只的「R4」「80.73%」(12-14 实机)
+# 怪的词条(12-20 实机): 怪名下面「危机演进」那排(基础特性 / 危机演进·X / 危机应对·乘胜追击), 点一个在中间弹出说明卡
+# (名字、说明、下面「点击空白处关闭」), 点空白处关掉
+AFFIX_ROW_BOX = (0.45, 0.27, 0.97, 0.335)
+AFFIX_TEXT_BOX = (0.40, 0.43, 0.61, 0.79)  # 说明卡上名字下面的说明
+AFFIX_TEXT_X, AFFIX_TEXT_HALF = 0.504, 0.12
+AFFIX_HINT_BOX = (0.38, 0.85, 0.62, 0.91)
+AFFIX_HINT_TEXT = re.compile('空白处')
+AFFIX_CLOSE_POINT = (0.156, 0.625)  # 左边怪的立绘(没开着说明时点了也没反应)
 ENEMY_COUNT = 5  # 每轮几只怪
 # 共鸣者强化(12-14 实机): 编队页点右上角关两次到险境强袭页, 右下「共鸣者强化」; 进去左边两列头像(名字在头像下),
 # 右边选中那个人的名字、标签、「⚡+1 … 疲劳值增加1点」、强化技能说明。列表没有滚动条, 后台滚轮能滚(一格约 14 像素)
@@ -733,8 +742,8 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
         return self.code_tags[key]
 
     def read_season(self):
-        """点编队页左下 5 个怪头像, 一只只读名字、抗性、推荐特性(只是换着看, 不改什么), 读完点回现在打的那只。
-        读不全返回 None。"""
+        """点编队页左下 5 个怪头像, 一只只读名字、抗性、推荐特性(只是换着看, 不改什么); 这期还有怪没读过词条的, 再一只只
+        点开词条读(read_affixes); 读完点回现在打的那只。读不全返回 None。"""
         current = parse_enemy(self.enemy_text)
         enemies, selected = [], None
         for index in range(ENEMY_COUNT):
@@ -750,13 +759,71 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
                 self.log_info(f'第 {index + 1} 只怪读不出名字, 这期的怪没读全(下一队再读)')
                 break
             enemies.append(enemy)
+        season = self.store.season_for(enemies) if len(enemies) == ENEMY_COUNT else None
+        if season is not None and any(enemy.name not in (season.affixes or {}) for enemy in season.enemies):
+            selected = self.read_affixes(season, selected)
         back = find_enemy(enemies, current.name) if current is not None and enemies else None
         self.click_ref(portrait_x(back if back is not None else 0, selected), PORTRAIT_Y, after_sleep=0.8)
-        if len(enemies) < ENEMY_COUNT:
+        if season is None:
             return None
-        season = self.store.season_for(enemies)
         self.log_info('这期奇点扩张: ' + ' → '.join(enemy.describe() for enemy in enemies))
         return season
+
+    def read_affixes(self, season, selected):
+        """这期还有怪没读过词条: 一只只点头像, 点开「危机演进」那排的词条(乘胜追击不点)读说明, 点空白处关掉(只是看)。
+        一只怪的词条都读到了才存进学习文件(没读全的下一队再读; 读不到照推荐体系算)。返回现在选中的是第几只。"""
+        found = {}
+        try:
+            for index, enemy in enumerate(season.enemies):
+                if enemy.name in (season.affixes or {}):
+                    continue
+                if selected != index:
+                    self.click_ref(portrait_x(index, selected), PORTRAIT_Y, after_sleep=0.8)
+                    selected = index
+                texts = self.read_enemy_affixes(enemy.name)
+                if texts is not None:
+                    found[enemy.name] = texts
+        except TaskDisabledException:
+            raise
+        except Exception as e:  # noqa: BLE001 读不到词条不耽误打本
+            logger.warning(f'matrix affixes: read failed: {e}')
+            self.close_affix()
+        if found and self.store.set_affixes(season, found):
+            self.store.save()
+            self.log_info('这期怪的词条: ' + '; '.join(f'{enemy.name} {season.affix_of(enemy).describe()}'
+                                                   for enemy in season.enemies if enemy.name in found))
+        return selected
+
+    def read_enemy_affixes(self, name):
+        """选中的这只怪: 「危机演进」那排每个词条点开读说明 -> {词条名: 说明}({} = 没有要读的); 有一个没读到 None。"""
+        self.next_frame()
+        boxes = sorted(self.ocr(*AFFIX_ROW_BOX, name='matrix_affix_row') or [], key=lambda box: box.x)
+        texts = {}
+        for box in boxes:
+            titles = chip_titles([box.name])
+            if not titles:
+                continue
+            self.click_box(box, after_sleep=1.0)
+            self.next_frame()
+            if not self.ocr(*AFFIX_HINT_BOX, match=AFFIX_HINT_TEXT, name='matrix_affix_hint'):
+                self.capture('unknown_affix_popup')
+                self.log_info(f'{name} 的词条「{titles[0]}」没点开, 下一队再读')
+                return None
+            text = texts_from_boxes(self.ocr(*AFFIX_TEXT_BOX, name='matrix_affix_text'), self.width,
+                                    (AFFIX_TEXT_X,), AFFIX_TEXT_HALF)[0]
+            logger.info(f'matrix affix {name} {titles[0]}: {text!r}')
+            self.close_affix()
+            if not text:
+                self.log_info(f'{name} 的词条「{titles[0]}」说明没读出来, 下一队再读')
+                return None
+            texts[titles[0]] = text
+        return texts
+
+    def close_affix(self):
+        """词条说明开着就点空白处关掉。"""
+        self.next_frame()
+        if self.ocr(*AFFIX_HINT_BOX, match=AFFIX_HINT_TEXT, name='matrix_affix_hint'):
+            self.click_relative(*AFFIX_CLOSE_POINT, after_sleep=0.8)
 
     def read_boosts_once(self):
         """这期还没读过共鸣者强化: 绕出去读一次(存进学习文件, 以后不再读), 再回编队页。"""
