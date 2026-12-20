@@ -2440,6 +2440,13 @@ class EndgameTab(CustomTab):
             lambda value: self._set_matrix_option(MatrixTask.CONFIG_MAX, int(value)))
         row.addWidget(self.matrix_max_box)
         row.addWidget(QLabel('队'))
+        row.addWidget(QLabel('总分到'))
+        self.matrix_target_box = NumberBox(0, 0, 999000, step=1000)
+        self.matrix_target_box.setToolTip('奇点扩张总积分到这个数就停(拿满档位就够时用): 强的队先上, 不重打。0 = 不停')
+        self.matrix_target_box.valueChanged.connect(
+            lambda value: self._set_matrix_option(MatrixTask.CONFIG_TARGET, int(value)))
+        row.addWidget(self.matrix_target_box)
+        row.addWidget(QLabel('停'))
         row.addStretch(1)
         self.matrix_button = Button('开始自动矩阵', icon='play', variant='primary')
         self.matrix_button.clicked.connect(self._toggle_matrix)
@@ -2515,7 +2522,8 @@ class EndgameTab(CustomTab):
 
     def _matrix_widgets(self):
         """最后一个是开始按钮(摆选项时不挡它的信号)。"""
-        return (self.matrix_sub_combo, self.matrix_buff_box, self.matrix_max_box, self.matrix_resist_check,
+        return (self.matrix_sub_combo, self.matrix_buff_box, self.matrix_max_box, self.matrix_target_box,
+                self.matrix_resist_check,
                 self.matrix_rehearsal_check, self.matrix_shots_check, self.matrix_retry_box, self.matrix_luck_box,
                 self.matrix_level_box, self.matrix_low_combo, self.matrix_template_edit, self.matrix_button)
 
@@ -2537,6 +2545,11 @@ class EndgameTab(CustomTab):
             self.matrix_sub_combo.setCurrentText(sub if sub in MATRIX_SUB_CHOICES else next(iter(MATRIX_SUB_CHOICES)))
             self.matrix_buff_box.setValue(int(config.get(MatrixTask.CONFIG_BUFF, 1) or 1))
             self.matrix_max_box.setValue(int(config.get(MatrixTask.CONFIG_MAX, 0) or 0))
+            try:
+                target = int(config.get(MatrixTask.CONFIG_TARGET, 0) or 0)
+            except (TypeError, ValueError):
+                target = 0
+            self.matrix_target_box.setValue(target)
             self.matrix_resist_check.setChecked(bool(config.get(MatrixTask.CONFIG_RESIST, True)))
             self.matrix_rehearsal_check.setChecked(bool(config.get(MatrixTask.CONFIG_REHEARSAL, False)))
             self.matrix_shots_check.setChecked(bool(config.get(MatrixTask.CONFIG_SHOTS, False)))

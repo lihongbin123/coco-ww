@@ -675,13 +675,14 @@ def _avoid(candidates, resisted):
 
 
 def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=None, preferred=(),
-                avoid_resist=True, remaining=None, state=None):
+                avoid_resist=True, remaining=None, state=None, strong_first=False):
     """这一队上谁。pools: planner.candidate_pools 的结果; fatigue: {类名: 剩余疲劳}; resisted: 怪抗的属性;
     banned: 列表里找不到的人; preferred: 先在这几队里挑(稳态协议配队表排好的 3 队, 按顺序);
     remaining: 算上这队还要打几队(定了队数、「最多打几队」时), 只在最强的这么多支里按出场顺序挑; None = 打到疲劳用完。
     出场顺序: 奇点扩张命座低的先上, 稳态协议强的先上。
     state: matrix_model.MatrixState(读到了这期的 5 只怪和现在的进度): 奇点扩张自动挑的队按出分模型排先后
     (看后面几只怪的抗性、推荐体系, 见 matrix_model), 不再只看眼前这只怪的抗性; 同一个主C有几支标准队的也按它定用哪支。
+    strong_first: 总积分到某个数就停(MatrixTask「到多少分停」): 强的先上(有模型按从现在估的分, 没有按配队表的强弱)。
     返回 (MatrixJob 或 None, 说明)。"""
     notes = []
     slot = slot_id((MODE_MATRIX, sub, number))
@@ -698,7 +699,8 @@ def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=
     if native:  # 和配队表一样只在内置标准队里挑(凑不出就空着)
         groups = [[candidate for candidate in pools.natives if can_field(candidate, fatigue, banned, rover_form)]]
     else:
-        planned, rest = planned_now(pools, fatigue, banned, rover_form, remaining, low_first=sub != MATRIX_STABLE)
+        planned, rest = planned_now(pools, fatigue, banned, rover_form, remaining,
+                                    low_first=sub != MATRIX_STABLE and not strong_first)
         groups = [[candidate for candidate in preferred if can_field(candidate, fatigue, banned, rover_form)],
                   planned + rest]
     usable = next((group for group in groups if group), [])
@@ -708,7 +710,7 @@ def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=
     if state is not None and sub == MATRIX_SINGULARITY and planned and usable is groups[-1]:
         try:
             check = compare_lineups(planned, pools, fatigue, banned, rover_form, remaining, state)
-            ordered, model_notes = order_candidates(check.after, state, pools.roster)
+            ordered, model_notes = order_candidates(check.after, state, pools.roster, strongest=strong_first)
             model_notes += check.notes(ordered[0], pools.roster)
         except Exception as e:  # noqa: BLE001 模型出错不能耽误打本: 照原来的规矩挑
             notes.append(f'出分模型出错({e}), 照命座低的先上挑')

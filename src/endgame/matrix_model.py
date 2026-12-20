@@ -1371,9 +1371,18 @@ def estimate_total(candidates, state, roster=None, cache=None):
     return plan_order(profiles, state.progress, state.season, state.resist)[1]
 
 
-def order_candidates(candidates, state, roster=None):
-    """按模型排这几队(planner.Candidate)的出场顺序 -> (排好的 Candidate 列表, 说明)。"""
+def order_candidates(candidates, state, roster=None, strongest=False):
+    """按模型排这几队(planner.Candidate)的出场顺序 -> (排好的 Candidate 列表, 说明)。
+    strongest: 总积分到某个数就停(MatrixTask「到多少分停」, 拿满档位就够): 从现在的进度估每队打多少分, 估分高的先上,
+    少打几队就到。"""
     profiles = candidate_profiles(candidates, state, roster)
+    if strongest:
+        plan = sorted(((profile, fight(profile.strength, profile, state.progress, state.season, state.resist))
+                       for profile in profiles), key=lambda item: -item[1].points)
+        first, result = plan[0]
+        note = (f'现在{state.season.label(state.progress)}; 估分最高的先上: {first.label}'
+                f'(估 +{result.points:.0f} 分, 打到{state.season.label(result.end)})')
+        return [profile.candidate for profile, _result in plan], (note,)
     order, total, rule_total = plan_order(profiles, state.progress, state.season, state.resist)
     plan = forecast(order, state.progress, state.season, state.resist)
     first, result = plan[0]

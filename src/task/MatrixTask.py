@@ -242,6 +242,7 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
     CONFIG_TEMPLATES = '这些角色也用模板'
     CONFIG_RETRY = '打差了重打几次'  # 页面上叫「每队最多重打几次」, 键名不改(存着的设置照用)
     CONFIG_LUCK = '再打一局至少多拿'
+    CONFIG_TARGET = '总积分到多少就停'
 
     # 深塔任务里和深塔页面无关的几段直接借来用: 索拉指南、等页面、场内开战点(角色列表翻页不借: 矩阵点滚动条)
     wait_page = TowerTask.wait_page
@@ -274,6 +275,7 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
             self.CONFIG_TEMPLATES: '',
             self.CONFIG_RETRY: 4,
             self.CONFIG_LUCK: 1000,
+            self.CONFIG_TARGET: 0,
         })
         self.config_type[self.CONFIG_SUB] = {'type': 'drop_down', 'options': list(SUB_CHOICES)}
         self.config_type[self.CONFIG_LOW] = {'type': 'drop_down', 'options': list(LOW_CHOICES)}
@@ -291,6 +293,7 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
                                '换一队, 留分最高的那次(重打不多扣疲劳); 这是一个位置最多多打几次, 0 = 不重打',
             self.CONFIG_LUCK: '全自动分析打奇点扩张: 打得不差的队按它一局的分上下浮动多少, 估同一队再打一局比现在的记录'
                               '多拿多少分, 够这个数就再打(覆盖框留高的, 不多扣疲劳, 一局三四分钟); 0 = 打得不差就不再打',
+            self.CONFIG_TARGET: '奇点扩张总积分到这个数就停(拿满档位就够时用): 强的队先上, 不重打; 0 = 不停',
         })
         self.add_first_run_alert('自动矩阵会真的一队队开打, 每上一次队每人扣 1 点疲劳(这期内不会恢复)。'
                                  '第一次建议先勾「只编队不开打」, 看编得对不对。')
@@ -447,6 +450,26 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
         except (TypeError, ValueError):
             return 0
 
+    def target_score(self):
+        """「到多少分停」: 奇点扩张总积分到这个数就停, 强的先上、不重打; 0 = 不停(稳态协议不管它)。"""
+        if getattr(self, 'sub', None) != MATRIX_SINGULARITY:
+            return 0
+        try:
+            return max(0, int(self.config.get(self.CONFIG_TARGET) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def target_reached(self):
+        """在编队页看总积分到了「到多少分停」没有(读不出不算到)。"""
+        target = self.target_score()
+        if not target:
+            return False
+        total, _score = self.read_left_panel()
+        if total is None or total < target:
+            return False
+        self.log_info(f'总积分 {total} 到了 {target}, 停下(停在下一队的编队页)')
+        return True
+
     def buff_position(self):
         try:
             return min(4, max(1, int(self.config.get(self.CONFIG_BUFF) or 1)))
@@ -467,8 +490,13 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
             limit = self.planned_count
             self.log_info(f'配队表里{MATRIX_LABELS[self.sub]}排了 {limit} 队, 打满就停')
         self.team_limit = limit
+        target = self.target_score()
+        if target:
+            self.log_info(f'总积分到 {target} 就停: 估分高的队先上, 不重打')
         fought = 0
         while True:
+            if self.target_reached():
+                return
             job = self.setup_team(fought + 1)
             if job is None:
                 return
@@ -486,7 +514,7 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
             if skipped == SKIPPED_SAME:
                 self.log_info('停下: 停在刚打完这一队的编队页(再点前往是重打), 接着打要先进下一队的编队页')
                 return
-            if not skipped:
+            if not skipped and not target:  # 到多少分停: 不重打, 下一队照样加分
                 if not self.improve_slot(job, result, fought):
                     return
                 skipped = self.result_skipped
@@ -932,7 +960,8 @@ class MatrixTask(WWOneTimeTask, BaseCombatTask):
             job, notes = choose_team(self.sub, number, self.pools, self.fatigue, info.resisted, self.excluded(),
                                      self.rover_form, self.preferred(number),
                                      avoid_resist=bool(self.config.get(self.CONFIG_RESIST, True)),
-                                     remaining=self.remaining_teams(index), state=state)
+                                     remaining=self.remaining_teams(index), state=state,
+                                     strong_first=bool(self.target_score()))
             if job is None:
                 reason = '; '.join(notes)
                 self.close_list()

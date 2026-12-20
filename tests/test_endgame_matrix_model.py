@@ -876,6 +876,20 @@ class ChooseTest(unittest.TestCase):
         _ordered, notes = order_candidates(teams, templated, self.roster)
         self.assertEqual(len(notes), 1)
 
+    def test_strongest_first(self):
+        """「到多少分停」(拿满档位就够): 从现在的进度估每队打多少分, 估分高的先上; 没模型时照配队表强的先上。"""
+        state = MatrixState(self.season, P(1, 0, 1.0), self.store)
+        teams = [self.weak, self.echo, self.strong] + self.others
+        ordered, notes = order_candidates(teams, state, self.roster, strongest=True)
+        points = [fight(profile.strength, profile, state.progress, self.season).points
+                  for profile in mm.candidate_profiles(ordered, state, self.roster)]
+        self.assertEqual(points, sorted(points, reverse=True))
+        self.assertIs(ordered[0], self.strong)
+        self.assertIn('估分最高的先上: ', notes[0])
+        job, notes = choose_team(MATRIX_SINGULARITY, 1, self.pools(), {}, state=state, strong_first=True)
+        self.assertIs(job.candidate, self.strong)
+        self.assertTrue(any('估分最高的先上' in note for note in notes))
+
     def test_choose_team_uses_the_model(self):
         state = MatrixState(self.season, P(1, 0, 1.0), self.store)
         job, notes = choose_team(MATRIX_SINGULARITY, 1, self.pools(), {}, resisted=(Elements.WIND,), state=state)

@@ -721,7 +721,7 @@ class SetupTeamTest(unittest.TestCase):
             check_circles=lambda job: (circles_ok, '' if circles_ok else '编队页上是 空 / 空 / 空'),
             set_modes=lambda job: calls.append(('modes', job.order)) or (True, ''),
             set_buff=lambda job: calls.append(('buff', job.order)) or (True, ''),
-            capture=lambda tag: None, preferred=lambda number: (),
+            capture=lambda tag: None, preferred=lambda number: (), target_score=lambda: 0,
             record_label=lambda label, status, reason='', team='': calls.append((label, status, reason)),
             record=lambda job, status, reason='': calls.append((job.label, status, reason)))
 
@@ -935,9 +935,11 @@ class NoteUnlistedTest(unittest.TestCase):
 
 class RunTeamsTest(unittest.TestCase):
     def run_flow(self, jobs, limit=0, rehearsal=False, left=(True,) * 9, next_ok=True, results=None, fallen=(),
-                 planned=None, skipped=(), improved=(), restarts=0):
+                 planned=None, skipped=(), improved=(), restarts=0, target=0, totals=()):
+        """target: 「到多少分停」; totals: 每次开打前编队页读到的总积分(读完了当读不出)。"""
         calls = []
         jobs = iter(jobs)
+        totals = iter(totals)
         results = iter(results or [MatrixResult(1000, 5000, 1, 2, 5)] * 9)
         skipped = iter(skipped)
         improved = iter(improved)
@@ -956,9 +958,10 @@ class RunTeamsTest(unittest.TestCase):
             return next(results)
 
         task = SimpleNamespace(result_skipped=None, restarts=restarts,
-            config={MatrixTask.CONFIG_REHEARSAL: rehearsal}, fatigue={}, pools=pools(), banned=set(), rover_form=None,
-            sub=MATRIX_SINGULARITY, planned_count=planned,
-            CONFIG_REHEARSAL=MatrixTask.CONFIG_REHEARSAL, go_to_team_page=lambda: calls.append('进编队页'),
+            config={MatrixTask.CONFIG_REHEARSAL: rehearsal, MatrixTask.CONFIG_TARGET: target}, fatigue={}, pools=pools(),
+            banned=set(), rover_form=None, sub=MATRIX_SINGULARITY, planned_count=planned,
+            CONFIG_REHEARSAL=MatrixTask.CONFIG_REHEARSAL, CONFIG_TARGET=MatrixTask.CONFIG_TARGET,
+            read_left_panel=lambda: (next(totals, None), 0), go_to_team_page=lambda: calls.append('进编队页'),
             max_teams=lambda: limit, setup_team=lambda index: next(jobs, None),
             fight_team=fight_team,
             record=lambda job, status, reason='': calls.append((status, reason)), log_info=lambda message: None,
@@ -966,7 +969,7 @@ class RunTeamsTest(unittest.TestCase):
             click_next_team=lambda: calls.append('下一队伍') or next_ok,
             note_fight=lambda job, result: None, improve_slot=improve_slot)
         task.leave_result = lambda: MatrixTask.leave_result(task)
-        bind(task, 'fight_notes')
+        bind(task, 'fight_notes', 'target_score', 'target_reached')
         with mock.patch('src.task.MatrixTask.any_team_left', side_effect=list(left)):
             MatrixTask.run_teams(task)
         self.task = task
@@ -1024,6 +1027,20 @@ class RunTeamsTest(unittest.TestCase):
         calls, _ = self.run_flow([first, second], planned=2, left=(True, True))
         self.assertEqual(calls, ['进编队页', ('打', 1), done, '下一队伍', ('打', 2), done, '下一队伍'])
         self.assertEqual(self.task.team_limit, 2)
+
+    def test_stop_at_target(self):
+        """「到多少分停」(拿满档位就够): 每队开打前在编队页看总积分, 到了就停在这一页; 不重打(下一队照样加分)。"""
+        jobs = [MatrixJob(MATRIX_SINGULARITY, number, FIRE) for number in (1, 2, 3)]
+        done = ('打完', '得分 1000, 总积分 5000, 第 1 轮 2/5')
+        calls, _ = self.run_flow(jobs, target=58000, totals=[20000, 45000, 61000], improved=('next',) * 3)
+        self.assertEqual(calls, ['进编队页', ('打', 1), done, '下一队伍', ('打', 2), done, '下一队伍'])
+        calls, _ = self.run_flow(jobs, target=58000, totals=[61000])  # 开始时就到了: 一队不打
+        self.assertEqual(calls, ['进编队页'])
+        calls, _ = self.run_flow(jobs, target=58000, totals=[None, None], left=(True, False))  # 读不出总积分: 照打
+        self.assertEqual(calls, ['进编队页', ('打', 1), done, '下一队伍', ('打', 2), done, '下一队伍'])
+        task = bind(SimpleNamespace(sub=MATRIX_STABLE, config={MatrixTask.CONFIG_TARGET: 58000},
+                                    CONFIG_TARGET=MatrixTask.CONFIG_TARGET), 'target_score')
+        self.assertEqual(task.target_score(), 0)  # 稳态协议不管它
 
     def test_remaining_teams(self):
         """打满几队就停的: 挑队时告诉 choose_team 算上这队还剩几队(只在最强的这么多支里按出场顺序挑)。"""
