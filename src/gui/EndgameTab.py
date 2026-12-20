@@ -97,13 +97,12 @@ BUFF_COLUMN = 4  # 矩阵: 每队选哪张增幅回路; 海墟: 每队带哪个�
 # 打法(每个本各选各的, 见 settings.mode_style): 下拉的悬停说明、自动打那张卡上的一行说明跟着换
 STYLE_TIP = ('按配队表: 照下面的配队打, 手选的队、轴、信物照用\n'
              '全自动分析(测试): 不看手选, 打的时候读怪的属性、抗性和这期的 BUFF 现挑队; '
-             '矩阵还会打差了重打或换队, 深塔先读每层的深境干扰\n'
+             '矩阵还会打差了重打或换队; 深塔先看每层的怪和各人剩的疲劳, 主C不逆抗性、命座高的先上\n'
              '矩阵两种打法都读怪、每局的分记下来给出分模型学')
 RUN_CAPTIONS = {
     MODE_TOWER: {
         STYLE_PLAN: '按上面深塔的配队一层层自动打, 大世界或深塔里都能开始。漂泊者的形态编队时切不了, 先切成轴要的',
-        STYLE_AUTO: '先读每层的深境干扰再给每层挑队, 一层层自动打, 大世界或深塔里都能开始。漂泊者的形态编队时切不了, '
-                    '先切成轴要的',
+        STYLE_AUTO: '先看每层的怪和各人剩的疲劳, 挑主C不逆抗性、命座高的队一层层自动打, 大世界或深塔里都能开始',
     },
     MODE_MATRIX: {
         STYLE_PLAN: '按上面矩阵的配队打分和剩余疲劳一队队挑人打, 打完点下一队伍接着打; 从大世界或下一队的编队页开始',
@@ -1140,7 +1139,7 @@ class EndgameTab(CustomTab):
         self.tower_timer.timeout.connect(self._refresh_matrix_state)
         self.tower_timer.timeout.connect(self._refresh_wastes_state)
         self.wastes_cache = None  # (本期金色信物, 每格怪的抗性): 自动海墟打本时存的, 用到时读, 打完/再打开这页重读
-        self.tower_cache = None  # 深塔每层的深境干扰: 自动深塔开打前读到存的, 同上
+        self.tower_cache = None  # 深塔每层的怪和深境干扰: 自动深塔开打前读到存的, 同上
         self._tower_active = False
         self._wastes_active = False
         self.axis_picker = AxisPicker(self)
@@ -1527,7 +1526,7 @@ class EndgameTab(CustomTab):
         return for_style(plan, is_auto(self.options, mode))
 
     def _tower_effects(self):
-        """深塔每层的深境干扰: 自动深塔开打前读到存下的, 第一次用时读(打完、再打开这页清掉重读)。"""
+        """深塔每层的怪和深境干扰: 自动深塔开打前读到存下的, 第一次用时读(打完、再打开这页清掉重读)。"""
         if self.tower_cache is None:
             self.tower_cache = load_effects()
         return self.tower_cache
@@ -1706,7 +1705,7 @@ class EndgameTab(CustomTab):
             widget.setVisible(is_auto(self.options, MODE_MATRIX))
 
     def _on_style_changed(self, label):
-        """打法改的是当前这个本的; 配队表跟着重排(全自动分析不看手选, 深塔按深境干扰排)。label 是下拉里显示的名字。"""
+        """打法改的是当前这个本的; 配队表跟着重排(全自动分析不看手选, 深塔按怪的抗性排)。label 是下拉里显示的名字。"""
         mode = self._current_mode()
         style = style_from_label(label)
         if style is None or mode_style(self.options, mode) == style:
@@ -1743,7 +1742,7 @@ class EndgameTab(CustomTab):
             self.wastes_cache = None
             if self._current_mode() == MODE_WASTES:
                 self._replan()
-        if self.tower_cache is not None:  # 藏着的时候可能打过深塔: 读到的深境干扰重读
+        if self.tower_cache is not None:  # 藏着的时候可能打过深塔: 读到的怪和干扰重读
             self.tower_cache = None
             if self._current_mode() == MODE_TOWER:
                 self._replan()
@@ -1826,7 +1825,7 @@ class EndgameTab(CustomTab):
                 cell = QTableWidgetItem(values.get(column, ''))
                 effect = self._tower_effects().get(slot_id(item.key)) if column == 0 and plan.mode == MODE_TOWER else None
                 if effect is not None:
-                    cell.setToolTip(f'深境干扰: {effect.describe()}')
+                    cell.setToolTip(effect.summary())
                 if column == HINT_COLUMN and notes:
                     cell.setToolTip('\n'.join(notes))
                     if isinstance(item, TeamPick) and item.issues:
@@ -1871,7 +1870,9 @@ class EndgameTab(CustomTab):
         return f'{label}: ' + '、'.join(parts)
 
     def _slot_text(self, item):
-        """位置那格: 选了「原代码」的标「(原代码)」, 挑了人或指定了轴的标「(手选)」。"""
+        """位置那格: 选了「原代码」的标「(原代码)」, 挑了人或指定了轴的标「(手选)」。全自动分析不看手选, 都不标。"""
+        if is_auto(self.options, self._current_mode()):
+            return item.slot
         slot = slot_id(item.key)
         if self._manual_picks().get(slot) == NATIVE_PICK:
             return f'{item.slot} (原代码)'
@@ -1908,11 +1909,11 @@ class EndgameTab(CustomTab):
         cell = QTableWidgetItem('')
         cell.setIcon(team_icon(item.order, entry.rover_form, ratio))
         cell.setData(VALUE_ROLE, team_value(entry.members, entry.rover_form))
-        tip = [team_zh(item.order, entry.rover_form, entry.char_modes), f'{axis_text(entry)} · {kind_text(entry)}']
+        tip = [team_zh(item.order, entry.rover_form, entry.play_modes), f'{axis_text(entry)} · {kind_text(entry)}']
         suggested = self.suggested.get(item.key)
         if suggested is not None and not same_team(suggested.entry, entry.members, entry.rover_form):
             own = suggested.entry
-            tip.append(f'不算手选的话程序排: {team_zh(suggested.order, own.rover_form, own.char_modes)}')
+            tip.append(f'不算手选的话程序排: {team_zh(suggested.order, own.rover_form, own.play_modes)}')
         cell.setToolTip('\n'.join(tip))
         return cell
 
@@ -1923,7 +1924,7 @@ class EndgameTab(CustomTab):
         if isinstance(item, TeamPick):
             entry = item.entry
             combo.addItem(team_icon(item.order, entry.rover_form, ratio, TEAM_CELL_HEAD),
-                          team_zh(item.order, entry.rover_form, entry.char_modes))
+                          team_zh(item.order, entry.rover_form, entry.play_modes))
             combo.setToolTip(self._chain_tip(item.order, entry.rover_form) + '\n点开换人')
         else:
             combo.addItem('挑人')
@@ -2003,7 +2004,7 @@ class EndgameTab(CustomTab):
             detail = axis_text(entry) + (f'  · 共 {axes} 份轴' if axes > 1 else '')
             rows.append(TeamChoice(value=team_value(members, form), order=best.order, rover_form=form,
                                    units=frozenset(member_unit(name, form) for name in members),
-                                   title=f'{team_zh(best.order, form, entry.char_modes)}  {self._chains(best.order, form)}',
+                                   title=f'{team_zh(best.order, form, entry.play_modes)}  {self._chains(best.order, form)}',
                                    detail=detail, tag=entry.kind_label, tip=self._choice_tip(best)))
         self._team_rows = (plan, rows)
         return rows
@@ -2027,7 +2028,7 @@ class EndgameTab(CustomTab):
     def _pick_choice(self, candidate):
         entry = candidate.entry
         form = entry.rover_form
-        team = team_zh(candidate.order, form, entry.char_modes)
+        team = team_zh(candidate.order, form, entry.play_modes)
         chains = self._chains(candidate.order, form)
         if entry.runs_custom_code:
             byline = ' '.join(part for part in (entry.author, entry.version) if part)
@@ -2101,7 +2102,7 @@ class EndgameTab(CustomTab):
         else:
             index = 0
         combo.setCurrentIndex(index)
-        combo.setToolTip('这队选哪张增幅回路; 默认 = 「自动矩阵」里设的第几个')
+        combo.setToolTip('这队选哪张增幅回路; 默认: 全自动分析按模态和伤害构成挑, 按配队表用「自动矩阵」里设的第几个')
         combo.currentIndexChanged.connect(lambda _index: self._on_buff_changed(key, combo.currentData()))
         return combo
 
@@ -2401,7 +2402,7 @@ class EndgameTab(CustomTab):
             return
         from ok.ui.qt.tasks.tasks_page import task_active
         active = task_active(task)
-        if self._tower_active and not active:  # 刚打完: 开打前读到的深境干扰重读, 配队跟着重排
+        if self._tower_active and not active:  # 刚打完: 开打前读到的怪和干扰重读, 配队跟着重排
             self.tower_cache = None
             if self._current_mode() == MODE_TOWER:
                 self._replan()
@@ -2439,6 +2440,13 @@ class EndgameTab(CustomTab):
             lambda value: self._set_matrix_option(MatrixTask.CONFIG_MAX, int(value)))
         row.addWidget(self.matrix_max_box)
         row.addWidget(QLabel('队'))
+        row.addWidget(QLabel('总分到'))
+        self.matrix_target_box = NumberBox(0, 0, 999000, step=1000)
+        self.matrix_target_box.setToolTip('奇点扩张总积分到这个数就停(拿满档位就够时用): 强的队先上, 不重打。0 = 不停')
+        self.matrix_target_box.valueChanged.connect(
+            lambda value: self._set_matrix_option(MatrixTask.CONFIG_TARGET, int(value)))
+        row.addWidget(self.matrix_target_box)
+        row.addWidget(QLabel('停'))
         row.addStretch(1)
         self.matrix_button = Button('开始自动矩阵', icon='play', variant='primary')
         self.matrix_button.clicked.connect(self._toggle_matrix)
@@ -2460,19 +2468,39 @@ class EndgameTab(CustomTab):
         self.matrix_shots_check.toggled.connect(
             lambda value: self._set_matrix_option(MatrixTask.CONFIG_SHOTS, bool(value)))
         checks.addWidget(self.matrix_shots_check)
-        retry_label = QLabel('打差了重打')
-        checks.addWidget(retry_label)
-        self.matrix_retry_box = NumberBox(4, 0, 9)
-        self.matrix_retry_box.setToolTip('奇点扩张一队打得比估的少很多(或有人倒了)就在这个位置再打: 同一队两次还不行换一队, '
-                                         '留分最高的那次, 重打不多扣疲劳。这是一个位置最多多打几次, 0 = 不重打')
-        self.matrix_retry_box.valueChanged.connect(
-            lambda value: self._set_matrix_option(MatrixTask.CONFIG_RETRY, int(value)))
-        checks.addWidget(self.matrix_retry_box)
-        times_label = QLabel('次')
-        checks.addWidget(times_label)
-        self.matrix_retry_widgets = (retry_label, self.matrix_retry_box, times_label)  # 只有全自动分析才重打
         checks.addStretch(1)
         layout.addLayout(checks)
+        # 重打那几样只有全自动分析才有: 单独一行, 按配队表时整行藏起来
+        retry_row = QWidget()
+        retry = QHBoxLayout(retry_row)
+        retry.setContentsMargins(0, 0, 0, 0)
+        retry.addWidget(QLabel('每队最多重打'))
+        self.matrix_retry_box = NumberBox(4, 0, 9)
+        self.matrix_retry_box.setToolTip('奇点扩张一队打得比估的少很多(或有人倒了)就在这个位置再打: 同一队两次还不行换一队; '
+                                         '打得不差的按右边的分数再打。留分最高的那次, 重打不多扣疲劳。0 = 不重打')
+        self.matrix_retry_box.valueChanged.connect(
+            lambda value: self._set_matrix_option(MatrixTask.CONFIG_RETRY, int(value)))
+        retry.addWidget(self.matrix_retry_box)
+        retry.addWidget(QLabel('次'))
+        retry.addWidget(QLabel('估计多拿'))
+        self.matrix_luck_box = NumberBox(1000, 0, 20000, step=500)
+        self.matrix_luck_box.setToolTip('打得不差的队: 按它一局的分上下浮动多少, 估同一队再打一局比现在的记录多拿多少分, '
+                                        '够这个数就再打(一局三四分钟)。0 = 打得不差就不再打')
+        self.matrix_luck_box.valueChanged.connect(
+            lambda value: self._set_matrix_option(MatrixTask.CONFIG_LUCK, int(value)))
+        retry.addWidget(self.matrix_luck_box)
+        retry.addWidget(QLabel('分也重打'))
+        retry.addWidget(QLabel('椰果轴凹'))
+        self.matrix_coco_box = NumberBox(2, 0, 9)
+        self.matrix_coco_box.setToolTip('有椰果(进阶)轴的队先用它打, 没到轮椅轴的估分就再凹, 凹满这么多次还不行用轮椅轴打一次保底; '
+                                        '要勾「允许进阶/椰果轴」。0 = 不凹')
+        self.matrix_coco_box.valueChanged.connect(
+            lambda value: self._set_matrix_option(MatrixTask.CONFIG_COCO, int(value)))
+        retry.addWidget(self.matrix_coco_box)
+        retry.addWidget(QLabel('次'))
+        retry.addStretch(1)
+        layout.addWidget(retry_row)
+        self.matrix_retry_widgets = (retry_row,)
         template_row = QHBoxLayout()
         template_row.addWidget(QLabel('低于'))
         self.matrix_level_box = NumberBox(FULL_LEVEL, 1, 120)
@@ -2502,9 +2530,11 @@ class EndgameTab(CustomTab):
 
     def _matrix_widgets(self):
         """最后一个是开始按钮(摆选项时不挡它的信号)。"""
-        return (self.matrix_sub_combo, self.matrix_buff_box, self.matrix_max_box, self.matrix_resist_check,
-                self.matrix_rehearsal_check, self.matrix_shots_check, self.matrix_retry_box, self.matrix_level_box,
-                self.matrix_low_combo, self.matrix_template_edit, self.matrix_button)
+        return (self.matrix_sub_combo, self.matrix_buff_box, self.matrix_max_box, self.matrix_target_box,
+                self.matrix_resist_check,
+                self.matrix_rehearsal_check, self.matrix_shots_check, self.matrix_retry_box, self.matrix_luck_box,
+                self.matrix_coco_box, self.matrix_level_box, self.matrix_low_combo, self.matrix_template_edit,
+                self.matrix_button)
 
     def _sync_matrix_options(self):
         """选项框照任务存的值(configs/MatrixTask.json)摆好。"""
@@ -2524,6 +2554,11 @@ class EndgameTab(CustomTab):
             self.matrix_sub_combo.setCurrentText(sub if sub in MATRIX_SUB_CHOICES else next(iter(MATRIX_SUB_CHOICES)))
             self.matrix_buff_box.setValue(int(config.get(MatrixTask.CONFIG_BUFF, 1) or 1))
             self.matrix_max_box.setValue(int(config.get(MatrixTask.CONFIG_MAX, 0) or 0))
+            try:
+                target = int(config.get(MatrixTask.CONFIG_TARGET, 0) or 0)
+            except (TypeError, ValueError):
+                target = 0
+            self.matrix_target_box.setValue(target)
             self.matrix_resist_check.setChecked(bool(config.get(MatrixTask.CONFIG_RESIST, True)))
             self.matrix_rehearsal_check.setChecked(bool(config.get(MatrixTask.CONFIG_REHEARSAL, False)))
             self.matrix_shots_check.setChecked(bool(config.get(MatrixTask.CONFIG_SHOTS, False)))
@@ -2532,6 +2567,16 @@ class EndgameTab(CustomTab):
             except (TypeError, ValueError):
                 retry = 4
             self.matrix_retry_box.setValue(retry)
+            try:
+                luck = int(config.get(MatrixTask.CONFIG_LUCK, 1000))
+            except (TypeError, ValueError):
+                luck = 1000
+            self.matrix_luck_box.setValue(luck)
+            try:
+                coco = int(config.get(MatrixTask.CONFIG_COCO, 2))
+            except (TypeError, ValueError):
+                coco = 2
+            self.matrix_coco_box.setValue(coco)
             try:
                 level = int(config.get(MatrixTask.CONFIG_LEVEL, FULL_LEVEL) or FULL_LEVEL)
             except (TypeError, ValueError):

@@ -74,6 +74,8 @@ class FakeTask:
         self.stops.append((self.clock.now, message))
         raise Stopped(message)
 
+    stop_at_result = raise_not_in_combat  # 任务认出结算页时的交回(BaseCombatTask.stop_at_result)
+
 
 class CocoTask(FakeTask):
     """coco-ww 的 task: 每次 in_team 都用框架的 note_team_hud 记一笔。"""

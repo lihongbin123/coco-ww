@@ -166,6 +166,29 @@ class CodeStatusTest(TempConfigCase):
         self.assertEqual(chars[0].MARK, 'live')
 
 
+class CodeTagTest(TempConfigCase):
+    """代码指纹(出分模型分「换没换过代码」): 几个人实际加载的代码; 改一个字就变, 换行符不算; 不知道的 ''。"""
+
+    def test_tags(self):
+        native = team_code.code_tag(entry(SOURCE_NATIVE, KIND_NATIVE))
+        live = team_code.code_tag(entry(SOURCE_LOCAL, local_folder=str(self.live), is_live=True))
+        variant = team_code.code_tag(entry(local_folder=str(self.variant)))
+        self.assertEqual(len({native, live, variant}), 3)
+        self.assertTrue(all(len(tag) == 10 for tag in (native, live, variant)))
+        self.assertEqual(team_code.code_tag(entry(SOURCE_NATIVE, KIND_NATIVE)), native)
+        self.assertEqual(team_code.code_tag(entry(code={'filename': 'x.zip'})), '')  # 还没下到本地
+        self.assertEqual(team_code.code_tag(entry(SOURCE_LOCAL, local_folder=str(Path(self.temp.name) / 'gone'))), '')
+        path = self.variant / 'Hsin.py'
+        data = path.read_bytes()  # 换行符换成另一种(write_text 在 Windows 上写的是 CRLF)
+        path.write_bytes(data.replace(b'\r\n', b'\n') if b'\r\n' in data else data.replace(b'\n', b'\r\n'))
+        self.assertEqual(team_code.code_tag(entry(local_folder=str(self.variant))), variant)
+        path.write_text(custom_code('Hsin', 'variant2'), encoding='utf-8')
+        self.assertNotEqual(team_code.code_tag(entry(local_folder=str(self.variant))), variant)
+        # 存档里没有的人按内置代码: 和整队内置的只差心那一份
+        (self.variant / 'Hsin.py').unlink()
+        self.assertEqual(team_code.code_tag(entry(local_folder=str(self.variant))), native)
+
+
 class EnsureLocalCopyTest(TempConfigCase):
     def archive(self, hsin_mark):
         codes = {name: custom_code(name, 'live') for name in TEAM}
@@ -288,6 +311,44 @@ class ProgramFTest(unittest.TestCase):
         with patch:
             team_code.note_program_f_press(task)
         self.assertEqual(len(slept), team_code.F_DELAY_TRIES)
+
+
+class OpenerTest(unittest.TestCase):
+    """开打前站场的不是 1 号位(重开、再次挑战以后是上一把最后在场的人)就按「1」切回来, 换过来为止。"""
+
+    def task(self, field, switch_after=1, visible=True):
+        keys, slept, state = [], [], {'field': field}
+
+        def send_key(key):
+            keys.append(key)
+            if switch_after is not None and len(keys) >= switch_after:
+                state['field'] = 0
+
+        chars = [types.SimpleNamespace(index=index, is_current_char=index == field) for index in range(3)]
+        task = types.SimpleNamespace(in_team=lambda: (visible, state['field'] if visible else -1, 3),
+                                     send_key=send_key, sleep=slept.append, chars=chars)
+        return task, keys, slept
+
+    def test_switch_back(self):
+        task, keys, slept = self.task(2)
+        self.assertTrue(team_code.put_opener_on_field(task))
+        self.assertEqual((keys, slept), (['1'], [team_code.OPENER_POLL]))
+        self.assertEqual([char.is_current_char for char in task.chars], [True, False, False])
+        task, keys, slept = self.task(1, switch_after=2)  # 刚进场切人还在冷却: 一秒没换过来再按
+        self.assertTrue(team_code.put_opener_on_field(task))
+        self.assertEqual((keys, len(slept)), (['1', '1'], team_code.OPENER_POLLS + 1))
+
+    def test_nothing_to_do(self):
+        for field, visible, expected in ((0, True, True), (1, False, False)):  # 已经是 1 号位; HUD 认不出谁在场
+            task, keys, slept = self.task(field, visible=visible)
+            self.assertEqual(team_code.put_opener_on_field(task), expected)
+            self.assertEqual((keys, slept), ([], []))
+
+    def test_gives_up(self):
+        task, keys, slept = self.task(1, switch_after=None)
+        self.assertFalse(team_code.put_opener_on_field(task))
+        self.assertEqual(keys, ['1'] * team_code.OPENER_PRESSES)
+        self.assertEqual(len(slept), team_code.OPENER_PRESSES * team_code.OPENER_POLLS)
 
 
 if __name__ == '__main__':

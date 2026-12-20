@@ -187,19 +187,24 @@ class EndgameTabTest(unittest.TestCase):
         self.assertEqual((tab.matrix_level_box.value(), tab.matrix_low_combo.currentText()), (90, LOW_TEMPLATE))
 
     def test_matrix_retry_option(self):
-        """自动矩阵「打差了重打几次」: 存在矩阵任务的设置里, 没设过是 4。"""
+        """自动矩阵「每队最多重打几次」「估计多拿多少分也重打」「椰果轴凹几次」: 存在矩阵任务的设置里,
+        没设过是 4 次、1000 分、2 次。"""
         from types import SimpleNamespace
         from src.task.MatrixTask import MatrixTask
         tab = self.make_tab()
-        task = SimpleNamespace(config={MatrixTask.CONFIG_RETRY: 2}, info={})
+        task = SimpleNamespace(config={MatrixTask.CONFIG_RETRY: 2, MatrixTask.CONFIG_LUCK: 3000,
+                                       MatrixTask.CONFIG_COCO: 3}, info={})
         tab._task_of = lambda cls: task if cls is MatrixTask else None
         tab._sync_matrix_options()
-        self.assertEqual(tab.matrix_retry_box.value(), 2)
-        tab.matrix_retry_box.setValue(0)
-        self.assertEqual(task.config[MatrixTask.CONFIG_RETRY], 0)
+        boxes = (tab.matrix_retry_box, tab.matrix_luck_box, tab.matrix_coco_box)
+        self.assertEqual(tuple(box.value() for box in boxes), (2, 3000, 3))
+        for box in boxes:
+            box.setValue(0)
+        self.assertEqual(tuple(task.config[key] for key in (MatrixTask.CONFIG_RETRY, MatrixTask.CONFIG_LUCK,
+                                                             MatrixTask.CONFIG_COCO)), (0, 0, 0))
         task.config = {}
         tab._sync_matrix_options()
-        self.assertEqual(tab.matrix_retry_box.value(), 4)
+        self.assertEqual(tuple(box.value() for box in boxes), (4, 1000, 2))
 
     def test_style_per_mode(self):
         """打法每个本各选各的: 全自动分析的配队表不看手选(手选的留着, 换回按配队表又用上), 点格子不开选人面板,
@@ -222,6 +227,11 @@ class EndgameTabTest(unittest.TestCase):
         tab.options['manual_teams'] = {slot: team_value(other)}
         tab._replan()
         self.assertEqual(set(row_of(first.key).entry.members), set(other))
+
+        def slot_text():
+            return tab.plan_table.item(tab.plan.rows.index(row_of(first.key)), 0).text()
+
+        self.assertIn('(手选)', slot_text())
         self.assertEqual(tab.style_combo.currentText(), STYLE_PLAN)
         self.assertTrue(all(widget.isHidden() for widget in tab.matrix_retry_widgets))
         self.assertEqual(tab.matrix_caption.text(), RUN_CAPTIONS[MODE_MATRIX][STYLE_PLAN])
@@ -232,6 +242,7 @@ class EndgameTabTest(unittest.TestCase):
         tab.style_combo.setCurrentText(style_label(STYLE_AUTO))
         self.assertEqual(mode_style(tab.options, MODE_MATRIX), STYLE_AUTO)
         self.assertEqual(set(row_of(first.key).entry.members), set(first.entry.members))  # 不看手选的
+        self.assertNotIn('(手选)', slot_text())
         self.assertEqual(tab.options['manual_teams'], {slot: team_value(other)})  # 手选的留着
         self.assertTrue(tab.auto_button.isHidden())
         self.assertTrue(tab.add_team_buttons[MATRIX_SINGULARITY].isHidden())

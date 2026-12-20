@@ -852,17 +852,9 @@ class OCR(FindFeature):
             locale = self.executor.locale
             locale_name = locale.name() if hasattr(locale, "name") else str(locale)
             if locale_name.startswith('zh_TW') or locale_name.startswith('zh_HK') or locale_name.startswith('zh_MO'):
-                try:
-                    from opencc import OpenCC
-                    if not hasattr(self, '_cc_jp2t'):
-                        self._cc_jp2t = OpenCC('jp2t')
-                        self._cc_t2s = OpenCC('t2s')
-
-                    for detected_box in detected_boxes:
-                        t_name = self._cc_jp2t.convert(detected_box.name)
-                        detected_box.name = self._cc_t2s.convert(t_name)
-                except ImportError:
-                    logger.error("opencc is not installed, but auto_simplify is enabled.")
+                to_simplified = self._traditional_to_simplified()
+                for detected_box in detected_boxes:
+                    detected_box.name = to_simplified(detected_box.name)
 
         for detected_box in detected_boxes:
             detected_box.name = detected_box.name.strip()
@@ -878,6 +870,23 @@ class OCR(FindFeature):
             if fix := self.executor.text_fix.get(detected_box.name):
                 logger.debug(f'text_fixed {detected_box.name} -> {fix}')
                 detected_box.name = fix
+
+    def _traditional_to_simplified(self):
+        """繁转简函数: 装了 opencc 用它(jp2t 再 t2s), 没装用内置的 OpenCC 字表(ok/third_party/opencc_t2s.py)。
+        coco-ww 自带的 python 不带 opencc, 繁体客户端以前读到的字一直是繁体, 只认简体的页面全认不出(issue #13)。"""
+        converter = getattr(self, '_t2s_convert', None)
+        if converter is None:
+            try:
+                from opencc import OpenCC
+                jp2t, t2s = OpenCC('jp2t'), OpenCC('t2s')
+
+                def converter(text):
+                    return t2s.convert(jp2t.convert(text))
+            except ImportError:
+                from ok.third_party.opencc_t2s import convert as converter
+                logger.info('opencc not installed, OCR auto_simplify uses the built-in OpenCC table')
+            self._t2s_convert = converter
+        return converter
 
     def add_text_fix(self, fix):
         """
