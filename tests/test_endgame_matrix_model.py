@@ -740,6 +740,29 @@ class CardLearnTest(unittest.TestCase):
         for title, value in fixes.items():
             self.assertAlmostEqual(again[title], value, places=6)
 
+    def test_card_corrections_need_same_card(self):
+        """卡名每期一样、内容会换(S18 → S20: 通用强化从加共鸣解放改成加共鸣技能, 异常效应强化从霜渐改成聚爆):
+        带卡打出来学到的修正只用在效果一样的同名卡上。"""
+        old = Season(enemies=ENEMIES, cards=dict(S18_CARDS))
+        team = ('Cartethyia', 'Ciaccona', 'Rover')
+        store = MatrixStore([old], [FightRecord(old.key, team, P(2, 3, 1.0), points, rover_form=Elements.WIND, buff=buff,
+                                                time=time.time())
+                                    for buff, points in (('通用强化', 13000), ('异常效应强化', 16000))], path='nul')
+
+        def ranking(cards, learned=True):
+            return store.card_ranking(team, Elements.WIND, None, Season(enemies=ENEMIES, cards=cards).card_list(),
+                                      learned=learned)
+
+        same = ranking(dict(S18_CARDS))
+        self.assertEqual(same[0][0], '异常效应强化')  # 同样的卡: 修正照用
+        self.assertNotEqual(same, ranking(dict(S18_CARDS), learned=False))
+        changed = dict(S18_CARDS, **{
+            '通用强化': '敌人受到伤害最终提升20%，敌人受到共鸣技能伤害最终提升20%。',
+            '异常效应强化': '角色附加异常效应时，使目标受到伤害最终提升25%，持续30秒。敌人受到的聚爆效应伤害最终提升80%。'})
+        self.assertEqual(ranking(changed), ranking(changed, learned=False))  # 换了内容: 不套以前学的
+        spaced = {title: text.replace('，', ', ').replace('\n', '') for title, text in S18_CARDS.items()}
+        self.assertEqual(ranking(spaced), same)  # OCR 标点、换行不一样不算换了内容
+
     def test_manual_records_not_compared(self):
         """手打的记录不拿来比卡(手打会重打留好的, 和自动打一局的差别不全是卡的; 12-18 回放: 种子翻了 3 队的卡);
         换代码以前的记录比卡时降权。"""

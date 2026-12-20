@@ -109,6 +109,12 @@ class Card:
         return '; '.join(effect.describe() for effect in self.effects) or '没拆出效果'
 
 
+def signature(card):
+    """卡的效果, 不含原文(OCR 读出来标点、换行会差一点): 卡名每期一样、内容会换(S18 → S20 通用强化从加共鸣解放改成
+    加共鸣技能、异常效应强化从霜渐改成聚爆), 带卡打出来学到的修正只能用在效果一样的卡上。"""
+    return tuple((effect.amount, effect.targets, effect.who, effect.when, effect.kinds) for effect in card.effects)
+
+
 def normalize(text):
     """OCR 读到的说明 -> 好拆的样子: 繁体换简体、去空白和括号、「谐度·偏移」去点、句号分号统一成「。」逗号统一成「，」。"""
     text = str(text or '').translate(_SIMPLIFIED).replace('％', '%')

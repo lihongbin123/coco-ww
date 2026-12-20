@@ -45,7 +45,7 @@ from src.endgame.axis_catalog import (
 )
 from src.endgame.characters import CHEAP_CHAINS, ELEMENT_ZH, FOUR_STARS, ROVER, team_modes, team_zh
 from src.endgame.damage_profile import own_chain, team_chain, team_damage
-from src.endgame.matrix_cards import card_gain, parse_card, rank_cards
+from src.endgame.matrix_cards import card_gain, parse_card, rank_cards, signature
 from src.endgame.planner import counted_chain, member_profile, release_rank, team_element
 
 # ---------------- 体系 ----------------
@@ -1149,16 +1149,20 @@ class MatrixStore:
         self._observed = out
         return out
 
-    def card_corrections(self, key, modes=None, code=None):
+    def card_corrections(self, key, modes=None, code=None, cards=None):
         """这队带每张卡打出来比估的强多少 {卡名: 倍数}: 同一队带不同卡打的记录(都折掉了估的卡收益)互相比,
         比这队平均强的卡往上修; 只带过一种卡的没法比(空)。有人倒着打完的、手打的(手打会重打, 和自动打的差别不全是卡的)、
         不知道卡说明的记录不算; 给了 modes(characters.team_modes)的话, 双模态的人当时用的模态不是这样的也不算;
-        code = 现在要用的代码, 换代码以前的记录降权。"""
+        code = 现在要用的代码, 换代码以前的记录降权。
+        cards = 现在这期的卡 [Card]: 只算当时带的卡和现在同名那张效果一样的记录(卡名每期一样、内容会换, 见 signature)。"""
+        current = None if cards is None else {card.title: signature(card) for card in cards}
         rows = []
         for record, strength, _prior, weight in self.observed():
             season = self.seasons.get(record.season)
             if record.key != key or strength <= 0 or record.fallen or record.source == RECORD_MANUAL \
                     or season is None or record.buff not in season.cards:
+                continue
+            if current is not None and current.get(record.buff) != self._card_signature(season, record.buff):
                 continue
             if modes is not None and team_modes(record.members, record.modes, record.rover_form) != modes:
                 continue
@@ -1175,6 +1179,14 @@ class MatrixStore:
             out[title] = math.exp(sum(weight * (value - mean) for value, weight in mine) / (weight_sum + CARD_SHRINK))
         return out
 
+    def _card_signature(self, season, title):
+        """那一期这张卡的效果(signature), 按说明原文缓存。"""
+        text = season.cards.get(title, '')
+        cache = self.__dict__.setdefault('_signatures', {})
+        if (title, text) not in cache:
+            cache[(title, text)] = signature(parse_card(title, text))
+        return cache[(title, text)]
+
     def card_ranking(self, members, rover_form=None, modes=None, cards=(), roster=None, templates=(), learned=True,
                      code=None):
         """这队带这期每张卡的增伤倍数(learned: 含学到的修正) [(卡名, 倍数)], 第一个是要带的: 从高到低, 双模态的队模态
@@ -1185,7 +1197,7 @@ class MatrixStore:
         members = tuple(members)
         modes = team_modes(members, modes, rover_form)
         team = team_damage(members, rover_form, modes, lead_of(members, roster, rover_form))
-        fixes = self.card_corrections(profile_key(members, rover_form, templates), modes, code) if learned else {}
+        fixes = self.card_corrections(profile_key(members, rover_form, templates), modes, code, cards) if learned else {}
         return prefer_mode_card(rank_cards(cards, team, fixes), members, rover_form, modes, fixes)
 
     def card_choice(self, members, rover_form=None, modes=None, cards=(), card=None, roster=None, templates=(),
