@@ -246,6 +246,18 @@ class FrameViewZoomTest(unittest.TestCase):
         self.assertAlmostEqual(rect.right(), 640, places=3)
         self.assertAlmostEqual(rect.bottom(), 360, places=3)
 
+    def test_minimap_drag_after_zoom_reset(self):
+        """按着小地图拖的时候缩回了原大小(滚轮、双击): 小地图没了, 再拖不出错, 也不再当在拖小地图。"""
+        from PySide6.QtCore import QPointF
+        view = self.view()
+        view.set_zoom(2.0)
+        view._minimap_drag = True
+        view.reset_zoom()
+        self.assertIsNone(view.minimap_rect())
+        view._minimap_jump(QPointF(600, 20))
+        self.assertFalse(view._minimap_drag)
+        self.assertEqual(view.zoom, 1.0)
+
     def test_zoom_limits(self):
         view = self.view()
         view.set_zoom(100)

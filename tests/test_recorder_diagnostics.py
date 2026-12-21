@@ -53,6 +53,24 @@ class DiagnosticsTest(unittest.TestCase):
             self.assertAlmostEqual(item.get('hidden_s', 0.0), 3.20, delta=0.02)
             self.assertEqual(item['presses'], 1)
 
+    def test_switch_before_the_first_hud(self):
+        """手打开头 3 秒预录里按了数字键(还没认过 HUD): 切人的起点不知道是谁, 摘要照样出(以前 char_name(None) 抛 TypeError,
+        记录页这一局的摘要刷不出来)。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            events = [
+                {'e': 'start', 'v': 1, 'wall': 1000.0, 'local': '2026-12-21 10:00:00',
+                 'task': 'AutoCombatTask', 'team': TEAM},
+                {'e': 'in', 't': 0.5, 'a': 'key', 'k': '2'},
+                {'e': 'field', 't': 0.8, 'team': True, 'i': 1, 'cnt': 3},
+                {'e': 'end', 't': 5.0, 'reason': 'done'},
+            ]
+            rd = _write_jsonl(Path(tmp, 'preroll_switch.jsonl'), events)
+            diag = diagnostics.analyze_run(rd)
+            self.assertIsNone(diag['switches']['items'][0]['from'])
+            self.assertIn('?->Iuno', '\n'.join(diagnostics.format_diagnostics(rd, diag)))
+            self.assertEqual((rd.char_name(None), rd.char_name(5), rd.char_name(runs.HUD_HIDDEN)),
+                             ('?', '6号位', 'HUD 不在'))
+
     def test_switch_timing_normal_and_f_break_and_compare_runs(self):
         with tempfile.TemporaryDirectory() as tmp:
             events_a = [

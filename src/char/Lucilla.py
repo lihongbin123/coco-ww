@@ -47,8 +47,8 @@ class Lucilla(BaseChar):
             return True
 
         while self.field_time() < self.CHARGE_TIME_OUT:
-            # 能量满但放不出(短CD / 切回来UI没渲染好) -> 别空攒, 切人
-            if self.energy_full() and not self.liberation_available():
+            # 能量满但放不出(短CD / 切回来UI没渲染好 / 大世界关了放大招) -> 别空攒, 切人
+            if self.energy_full() and not self.can_liberate():
                 self.logger.info('Lucilla energy full but liberation not castable, switch')
                 break
             # 能量没满且大招长 CD -> 不攒满, E 好了打一发追光(印象和协奏都留着)再走
@@ -85,9 +85,13 @@ class Lucilla(BaseChar):
         self.sleep(self.A2_TO_A3)
         self.hold_mouse(self.A3_HOLD_TIME)
 
+    def can_liberate(self):
+        """大招能放: 就绪, 而且任务让放(大世界关了「Use Liberation」时不放)。"""
+        return bool(self.task.use_liberation) and self.liberation_available()
+
     def try_liberation(self):
-        """大招就绪则放(顺带先放声骸)并打完追忆、切人, 返回是否放出。"""
-        if not self.liberation_available():
+        """大招就绪则放(顺带先放声骸)并打完追忆、切人, 返回是否放出。不让放大招就不放, 也不切(以前当放了, 直接切走)。"""
+        if not self.can_liberate():
             return False
         if self.echo_available():
             self.click_echo(time_out=0)
