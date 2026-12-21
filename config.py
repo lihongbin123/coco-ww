@@ -189,6 +189,8 @@ config = {
     },
     'plugin': False,
     'my_app': ['src.globals', 'Globals'],
+    # 关于页「创建桌面快捷方式」按钮调的函数 (第一次打开会自动建一次, 见 src/desktop_shortcut.py)
+    'desktop_shortcut': ['src.desktop_shortcut', 'create'],
     'start_timeout': 120,  # default 60
     'wait_until_settle_time': 0,
     # required if using feature detection

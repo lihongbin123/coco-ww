@@ -246,6 +246,11 @@ class AboutTab(QWidget):
             button.clicked.connect(lambda _=False, k=key: self.open_link(k))
             flow.addWidget(button)
             self.link_buttons[key] = button
+        self.shortcut_button = None
+        if config.get('desktop_shortcut'):
+            self.shortcut_button = Button("创建桌面快捷方式", "monitor", "secondary", "small", parent=links)
+            self.shortcut_button.clicked.connect(lambda _=False: self.create_desktop_shortcut())
+            flow.addWidget(self.shortcut_button)
 
         layout = QHBoxLayout(header)
         layout.setContentsMargins(22, 20, 22, 20)
@@ -314,6 +319,25 @@ class AboutTab(QWidget):
             self.qq_group_popover().toggle(self.link_buttons[key], above=False)
             return
         QDesktopServices.openUrl(QUrl(url))
+
+    def create_desktop_shortcut(self):
+        """config 的 desktop_shortcut 是建快捷方式的函数 (或 ['模块', '函数名']), 建好返回路径, 建不成抛异常。"""
+        spec = self.config.get('desktop_shortcut')
+        try:
+            if callable(spec):
+                create = spec
+            else:
+                import importlib
+                module_name, func_name = spec
+                create = getattr(importlib.import_module(module_name), func_name)
+            path = create()
+        except Exception as e:
+            logger.error("create desktop shortcut failed", e)
+            show_toast(self, str(e) or type(e).__name__, title="快捷方式没建成", tone="danger", duration=8000)
+            return None
+        show_toast(self, "以后双击它就能启动, 也可以右键固定到任务栏。", title="桌面上建好了快捷方式",
+                   tone="success", duration=8000)
+        return path
 
     def qq_group_popover(self):
         """config 里配了 qq_group_card 时「加入Q群」弹的群名片, 第一次点开才建。"""

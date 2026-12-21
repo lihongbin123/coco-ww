@@ -1,10 +1,11 @@
 r"""coco-ww 图标: 在原图标上画一个被抱着的椰子(切开顶、露白肉) + 两只小手。4 倍超采样画完再缩回 300。
 
     python\python.exe -X utf8 tools\make_icon.py tools\icon_original.png icons\icon.png
-同时写 icons\icon.ico(多尺寸)。加第三个参数 straw 会多画一根吸管(试过, 挡脸, 没用)。
+加第三个参数 straw 会多画一根吸管(试过, 挡脸, 没用)。
+icons\icon.png 是窗口和关于页用的; 桌面快捷方式的 icons\icon.ico 是 tools\make_launcher_icon.py 拿这张套上协奏头像框做的,
+改完这张再跑一下它。
 """
 import math
-import os
 import sys
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -129,7 +130,4 @@ out.alpha_composite(halo)
 out.alpha_composite(layer)
 out = out.resize((300, 300), Image.LANCZOS)
 out.save(OUT, optimize=True)
-ico = os.path.splitext(OUT)[0] + '.ico'
-out.resize((256, 256), Image.LANCZOS).save(
-    ico, sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (128, 128), (256, 256)])
-print('saved', OUT, ico)
+print('saved', OUT)
