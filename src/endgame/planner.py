@@ -133,6 +133,9 @@ WASTES_ALL_LEVELS = WASTES_LEVELS + (WASTES_ENDLESS,)
 WASTES_DEFAULT_LEVELS = (9, 10, 11, WASTES_ENDLESS)  # 前 8 层(复写的、常驻的)勾了才排
 WASTES_GOLD_BONUS = 10  # 按配队表: 这层带上金色信物(对这队有用才挑它): 差不多的两支队先挑它
 WASTES_RESIST_PENALTY = 30  # 按配队表: 这半场的怪抗这队主C的属性(打本时读到的)
+# 一半以上的怪抗主C的属性才算逆抗性(扣上面的分 / 全自动分析扣 RESISTED); 「怪物特性」写了抗性的半场是全抗。
+# 无尽湍渊这种写「无」的半场怪各是各的属性(放大镜里看), 用户 12-21: 抗冰的怪多就别上冰队, 抗暗的只有一只上暗队问题不大
+WASTES_MAJORITY = 0.5
 
 # 挑互不重人的几支队: 限了队数时只在分最高的这么多支里搜(再往后都是按定位凑的, 差别不大);
 # 最多试这么多步, 超了用试过的里最好的(第一条路就是一队队挑最强的, 不会比那差)
@@ -164,6 +167,8 @@ class PlanOptions:
     wastes_tokens: dict = field(default_factory=dict)  # 海墟每格带哪个信物 {slot_id: 全名}; 没有 = 自动挑
     wastes_gold: tuple = ()  # 本期金色信物从左到右 ((游戏里的名字, 说明), …)(打本时读到的 / 内置的); 没有 = 不知道
     wastes_resist: dict = field(default_factory=dict)  # 海墟每格的怪抗什么属性 {slot_id: (属性, …)}(打本时读到的)
+    # 「怪物特性」写「无」的格(无尽湍渊)每只怪的属性 {slot_id: (wastes_run.Monster, …)}(打本时在放大镜里读到的)
+    wastes_monsters: dict = field(default_factory=dict)
     wastes_features: dict = field(default_factory=dict)  # 海墟每格的海域特性原文 {slot_id: 原文}(打本时读到的)
     wastes_uses: dict = field(default_factory=dict)  # 这期金色、紫色信物还剩几次 {全名: 次数}(打本时在信物一览读到的); 没读到的按 2 次
     # 全自动分析: 深塔怪的抗性、主C命座、疲劳一起算, 要打的层放在一起排(tower_model); 海墟照同样的规矩挑队(wastes_model)
@@ -1276,9 +1281,23 @@ def _wastes_difficulty(level):
     return -1 if level == WASTES_ENDLESS else level
 
 
+def wastes_resist_share(options, slot, element):
+    """这一格有几成的怪抗这个属性: 「怪物特性」写了这个抗性的 1.0; 写「无」的(无尽湍渊)按放大镜里每只怪的属性数
+    (怪抗自己的属性, options.wastes_monsters); 没读到 0。"""
+    if element is None:
+        return 0.0
+    if element in (options.wastes_resist or {}).get(slot, ()):
+        return 1.0
+    monsters = (options.wastes_monsters or {}).get(slot, ())
+    if not monsters:
+        return 0.0
+    return sum(monster.element == element for monster in monsters) / len(monsters)
+
+
 def _wastes_resisted(candidate, slot, options):
-    element = team_element(candidate.members, candidate.entry.rover_form)
-    return element is not None and element in (options.wastes_resist or {}).get(slot, ())
+    """这支队的主C算不算逆这一格的抗性(一半以上的怪抗他): 返回抗他的怪占几成, 不算返回 0。"""
+    share = wastes_resist_share(options, slot, team_element(candidate.members, candidate.entry.rover_form))
+    return share if share >= WASTES_MAJORITY else 0.0
 
 
 def _wastes_tokens_for(pair, slots, supply, tokens, options, endless, model, honored=frozenset()):
@@ -1384,9 +1403,9 @@ def _plan_wastes_level(level, manual, notes, candidates, natives, tokens, supply
             result[key] = {'reason': '; '.join(issues.get(index, ()) + (reason,))}
             continue
         hints = ()
-        if _wastes_resisted(candidate, slots[index], options):
-            element = team_element(candidate.members, candidate.entry.rover_form)
-            hints += (f'这半场的怪抗{ELEMENT_ZH.get(element, "")}',)
+        if share := _wastes_resisted(candidate, slots[index], options):
+            element = ELEMENT_ZH.get(team_element(candidate.members, candidate.entry.rover_form), '')
+            hints += (f'这半场的怪抗{element}' if share >= 1 else f'这半场多数怪抗{element}',)
         token, token_note = chosen[index]
         result[key] = {'candidate': candidate, 'manual': index in fixed, 'issues': issues.get(index, ()),
                        'hints': hints + ((token_note,) if token_note else ()),

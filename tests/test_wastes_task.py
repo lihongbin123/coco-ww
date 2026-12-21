@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.char.BaseChar import Elements, SwitchPriority  # noqa: E402
 from src.endgame import wastes_run as run  # noqa: E402
 from src.endgame import wastes_tokens as tokens  # noqa: E402
-from src.endgame.planner import WASTES_LOWER, PlanOptions  # noqa: E402
+from src.endgame.planner import WASTES_ENDLESS, WASTES_LOWER, WASTES_UPPER, PlanOptions  # noqa: E402
 from src.task.BaseCombatTask import CharDeadException, NotInCombatException  # noqa: E402
 from src.task.TowerTask import TowerTask  # noqa: E402
 from src.endgame.tower_run import PAGE_WORLD, Page  # noqa: E402
@@ -161,21 +161,24 @@ class GoldCheckTest(unittest.TestCase):
 
 
 class ModePanelTest(unittest.TestCase):
-    """「共鸣模态临时切换」面板的标题比左上角标题那块低(12-20 实机: 认不出, 面板一直开着挡住信物格, 9 层失败)。"""
+    """「共鸣模态临时切换」面板的标题比左上角标题那块低(12-20 实机: 认不出, 面板一直开着挡住信物格, 9 层失败);
+    放大镜开的「怪物详情」标题也在那一块。"""
 
-    def make(self, title_rows, mode_title):
+    def make(self, title_rows, panel_title):
+        panel = [SimpleNamespace(name=panel_title, x=250, y=166)] if panel_title else []
         task = SimpleNamespace(next_frame=lambda: None, in_team_and_world=lambda: False,
                                ref_box=lambda box: TowerTask.ref_box(None, box),
                                ocr=lambda *args, name='', match=None: (
-                                   [SimpleNamespace(name='共鸣模态临时切换')] if mode_title and name == 'wastes_mode_title'
-                                   else title_rows if name == 'wastes_title' else []))
-        return bind(task, WastesTask, 'read_page', 'mode_panel_open')
+                                   panel if name == 'wastes_panel_title' else title_rows if name == 'wastes_title' else []))
+        return bind(task, WastesTask, 'read_page', 'panel_title')
 
     def test_read_page(self):
         detail = [SimpleNamespace(name='海域详情', x=200, y=88)]
-        self.assertEqual(self.make([], True).read_page().kind, run.PAGE_MODES)
-        self.assertEqual(self.make(detail, True).read_page().kind, run.PAGE_MODES)  # 后面糊着的海域详情
-        self.assertEqual(self.make(detail, False).read_page().kind, run.PAGE_DETAIL)
+        self.assertEqual(self.make([], '共鸣模态临时切换').read_page().kind, run.PAGE_MODES)
+        self.assertEqual(self.make(detail, '共鸣模态临时切换').read_page().kind, run.PAGE_MODES)  # 后面糊着的海域详情
+        self.assertEqual(self.make(detail, '').read_page().kind, run.PAGE_DETAIL)
+        self.assertEqual(self.make([], '怪物详情').read_page().kind, run.PAGE_MONSTERS)
+        self.assertEqual(self.make(detail, '怪物详情').read_page().kind, run.PAGE_MONSTERS)
 
     def run_modes(self, opened, pages):
         calls, pages = [], iter(pages)
@@ -197,6 +200,55 @@ class ModePanelTest(unittest.TestCase):
         self.assertEqual(self.run_modes(False, [run.PAGE_MODES, run.PAGE_DETAIL]),
                          ['点', '没打开共鸣模态切换面板', 'esc'])
         self.assertEqual(self.run_modes(False, [run.PAGE_DETAIL]), ['点', '没打开共鸣模态切换面板'])
+
+
+class LookMonstersTest(unittest.TestCase):
+    """无尽湍渊「怪物特性」写「无」: 点那行右头的放大镜开「怪物详情」, 两个页签都读, esc 关掉(12-21 用户)。"""
+    FOUND = {WASTES_UPPER: (run.Monster('破霜猎手', Elements.ICE),), WASTES_LOWER: (run.Monster('矿岩熊蜂', Elements.HAVOC),)}
+
+    def look(self, opened=True, switches=True, pages=(run.PAGE_DETAIL,), detail='detail_endless'):
+        calls, logs, pages = [], [], iter(pages)
+        tab = {'now': WASTES_UPPER}  # 点上半的放大镜: 开着上半场
+
+        def click(*point, **_kwargs):
+            calls.append(('点', point))
+            for half, spot in run.MONSTER_TABS.items():
+                if point == spot and switches:
+                    tab['now'] = half
+        task = SimpleNamespace(click_ref=click, send_key=lambda key, after_sleep=0: calls.append(key),
+                               wait_kind=lambda kinds, time_out=0: run.PAGE_MONSTERS if opened else None,
+                               read_page=lambda: SimpleNamespace(kind=next(pages)),
+                               capture=lambda name: calls.append('截图'), log_info=logs.append,
+                               next_frame=lambda: None, read_texts=lambda frame: [])
+        bind(task, WastesTask, 'look_monsters')
+        job = SimpleNamespace(level=WASTES_ENDLESS, label='无尽湍渊')
+        with mock.patch('src.task.WastesTask.monster_tab', side_effect=lambda frame: tab['now']), \
+                mock.patch('src.task.WastesTask.read_monsters',
+                           side_effect=lambda texts, frame: self.FOUND[tab['now']]):
+            found = task.look_monsters(job, run.parse_detail(rows(detail)))
+        return found, calls, logs
+
+    def test_reads_both_tabs(self):
+        found, calls, logs = self.look()
+        self.assertEqual(found, self.FOUND)
+        self.assertEqual(calls, [('点', (2366, 336)), ('点', run.MONSTER_TABS[WASTES_LOWER]), 'esc'])
+        self.assertEqual(logs, ['无尽湍渊 怪物详情: 上半 冷凝 1/1; 下半 湮灭 1/1'])
+
+    def test_not_opened_or_not_switched(self):
+        found, calls, logs = self.look(opened=False)
+        self.assertEqual((found, calls), ({}, [('点', (2366, 336)), '截图']))
+        self.assertIn('怪物详情没打开', logs[0])
+        _found, calls, _logs = self.look(opened=False, pages=(run.PAGE_MONSTERS, run.PAGE_DETAIL))  # 慢了才开: 也关掉
+        self.assertEqual(calls[-1], 'esc')
+        found, calls, logs = self.look(switches=False)  # 切不到下半场: 只用上半的
+        self.assertEqual(found, {WASTES_UPPER: self.FOUND[WASTES_UPPER]})
+        self.assertEqual(calls.count(('点', run.MONSTER_TABS[WASTES_LOWER])), 2)
+        self.assertEqual(logs, ['无尽湍渊 怪物详情: 上半 冷凝 1/1; 下半 没读到'])
+        _found, calls, _logs = self.look(pages=(run.PAGE_MONSTERS,))  # esc 一次没关上
+        self.assertEqual(calls[-2:], ['esc', 'esc'])
+
+    def test_featured_resist_needs_no_look(self):
+        self.assertEqual(self.look(detail='detail_level9')[:2], ({}, []))  # 写了导电抗性: 不点放大镜
 
 
 class RoverFormTest(unittest.TestCase):

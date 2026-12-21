@@ -79,7 +79,7 @@ from src.endgame.team_code import (
 from src.endgame.matrix_buffs import BUFF_COUNT, load_titles, stored_choices, team_key, with_choice
 from src.endgame.matrix_run import FULL_LEVEL, LOW_CHOICES, LOW_TEMPLATE
 from src.endgame.tower_run import load_effects
-from src.endgame.wastes_run import load_features, load_resist
+from src.endgame.wastes_run import load_features, load_monsters, load_resist
 from src.endgame.wastes_tokens import (
     AUTO as TOKEN_AUTO, GOLD as TOKEN_GOLD, catalog as token_catalog, find_token, load_gold, pick_label, token_tip,
 )
@@ -1140,7 +1140,7 @@ class EndgameTab(CustomTab):
         self.tower_timer.timeout.connect(self._refresh_tower_state)
         self.tower_timer.timeout.connect(self._refresh_matrix_state)
         self.tower_timer.timeout.connect(self._refresh_wastes_state)
-        self.wastes_cache = None  # (本期金色信物, 每格怪的抗性, 海域特性): 自动海墟打本时存的, 用到时读, 打完/再打开这页重读
+        self.wastes_cache = None  # (本期金色信物, 每格怪的抗性, 海域特性, 放大镜里的怪): 自动海墟打本时存的, 用到时读, 打完/再打开这页重读
         self.tower_cache = None  # 深塔每层的怪和深境干扰: 自动深塔开打前读到存的, 同上
         self._tower_active = False
         self._wastes_active = False
@@ -1510,7 +1510,7 @@ class EndgameTab(CustomTab):
     def _plan_options(self):
         """排配队用的选项(和打本任务用的 settings.plan_options 一样, 按这个本的打法改过, 见 settings.for_style)。"""
         mode = self._current_mode()
-        gold, resist, features = self._wastes_cache() if mode == MODE_WASTES else ((), {}, {})
+        gold, resist, features, monsters = self._wastes_cache() if mode == MODE_WASTES else ((), {}, {}, {})
         effects = self._tower_effects() if mode == MODE_TOWER else {}
         plan = PlanOptions(allow_advanced=self.advanced_check.isChecked(),
                            allow_generic=self.generic_check.isChecked(),
@@ -1525,6 +1525,7 @@ class EndgameTab(CustomTab):
                            wastes_gold=tuple(gold),
                            wastes_resist=resist,
                            wastes_features=features,
+                           wastes_monsters=monsters,
                            tower_effects=effects)
         return for_style(plan, is_auto(self.options, mode))
 
@@ -1535,9 +1536,10 @@ class EndgameTab(CustomTab):
         return self.tower_cache
 
     def _wastes_cache(self):
-        """(本期金色信物, 每格怪的抗性, 海域特性): 自动海墟打本时读到存下的, 第一次用时读(打完、再打开这页清掉重读)。"""
+        """(本期金色信物, 每格怪的抗性, 海域特性, 放大镜里的怪): 自动海墟打本时读到存下的, 第一次用时读(打完、再打开这页
+        清掉重读)。"""
         if self.wastes_cache is None:
-            self.wastes_cache = (load_gold(), load_resist(), load_features())
+            self.wastes_cache = (load_gold(), load_resist(), load_features(), load_monsters())
         return self.wastes_cache
 
     def _manual_picks(self):

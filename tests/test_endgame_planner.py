@@ -25,6 +25,7 @@ from src.endgame.planner import (  # noqa: E402
     tower_floors,
 )
 from src.endgame import wastes_tokens  # noqa: E402
+from src.endgame.wastes_run import Monster  # noqa: E402
 from src.endgame.characters import ROVER, ROVER_FORMS, all_characters  # noqa: E402
 from src.endgame.tower_run import Enemy, FloorEffect  # noqa: E402
 from src.endgame.roster import Roster  # noqa: E402
@@ -696,6 +697,56 @@ class WastesAutoTest(unittest.TestCase):
         self.assertIn(HSIN, used(self.level(roster)))  # 6 链的心先上
         self.assertNotIn(HSIN, used(self.level(roster, wastes_resist=self.RESIST)))  # 怪抗导电: 满链也换下
         self.assertIn(HSIN, used(self.level(roster, auto=False, wastes_resist=self.RESIST)))  # 按配队表照旧(扣一点分)
+
+    @staticmethod
+    def endless(*monsters):
+        """无尽湍渊上下半放大镜里读到的怪。"""
+        return {slot_id((MODE_WASTES, planner.WASTES_ENDLESS, half)): monsters for half in planner.WASTES_HALVES}
+
+    def test_monsters_by_majority(self):
+        """无尽湍渊「怪物特性」写「无」, 怪各是各的属性(12-21 用户): 抗冰的怪多就别上冰队, 抗暗的只有一只上暗队问题不大。"""
+        ice, havoc = Monster('冰怪', Elements.ICE), Monster('暗怪', Elements.HAVOC)
+        roster = roster_of(*ALL_OWNED, chains={'Hiyuki': 6})
+
+        def used(*monsters):
+            options = replace(GOLD, tower_auto=True, wastes_levels=(planner.WASTES_ENDLESS,),
+                              wastes_monsters=self.endless(*monsters))
+            return {row.entry.members for row in plan_wastes(self.ENTRIES, roster, options).picks}
+        self.assertIn(HIYUKI, used())  # 6 链的绯雪先上
+        self.assertNotIn(HIYUKI, used(ice, ice, ice, havoc))  # 3/4 抗冷凝: 满链也换下
+        self.assertIn(HIYUKI, used(ice, havoc, havoc, havoc))  # 只有 1 只抗冷凝: 照上
+
+    def test_monster_share_values(self):
+        from src.endgame.wastes_model import WastesModel
+        ice, havoc = Monster('冰怪', Elements.ICE), Monster('暗怪', Elements.HAVOC)
+        options = replace(GOLD, tower_auto=True, wastes_resist={'featured': (Elements.ICE,)},
+                          wastes_monsters={'majority': (ice, ice, ice, havoc), 'minority': (ice, havoc, havoc, havoc)})
+        share = planner.wastes_resist_share
+        self.assertEqual([share(options, slot, Elements.ICE) for slot in ('featured', 'majority', 'minority', 'none')],
+                         [1.0, 0.75, 0.25, 0.0])
+        self.assertEqual(share(options, 'majority', None), 0.0)
+        roster = roster_of(*ALL_OWNED)
+        candidates = plan_wastes(self.ENTRIES, roster, options).candidates
+        hiyuki = next(candidate for candidate in candidates if candidate.entry.members == HIYUKI)
+        slots = ('none', 'minority', 'majority', 'featured')
+        model = WastesModel(candidates, roster, options, wastes_tokens.catalog(options.wastes_gold))
+        clean, minority, majority, featured = (model.value(hiyuki, slot) for slot in slots)
+        self.assertLess(minority, clean)
+        self.assertLess(clean - minority, planner.CORE_CHAIN_WEIGHT)  # 少数几只抗: 只算少打的那点伤害, 不到一链
+        self.assertLess(majority, minority - 7 * planner.CORE_CHAIN_WEIGHT)  # 过半: 照逆抗性扣
+        self.assertLess(featured, minority - 7 * planner.CORE_CHAIN_WEIGHT)
+        # 按配队表: 过半的扣 WASTES_RESIST_PENALTY, 少数的不扣
+        table = WastesModel(candidates, roster, replace(options, tower_auto=False), model.tokens)
+        penalty = planner.WASTES_RESIST_PENALTY
+        self.assertEqual([table.value(hiyuki, slot) for slot in slots],
+                         [hiyuki.score, hiyuki.score, hiyuki.score - penalty, hiyuki.score - penalty])
+
+    def test_majority_hint(self):
+        ice, havoc = Monster('冰怪', Elements.ICE), Monster('暗怪', Elements.HAVOC)
+        options = replace(GOLD, wastes_levels=(planner.WASTES_ENDLESS,),
+                          wastes_monsters=self.endless(ice, ice, ice, havoc))
+        plan = plan_wastes([native(HIYUKI)], roster_of(*HIYUKI), options)
+        self.assertIn('这半场多数怪抗冷凝', [hint for row in plan.picks for hint in row.all_hints])
 
     def test_tokens_follow_damage(self):
         tokens = {row.entry.members: row.token.name for row in self.level(roster_of(*ALL_OWNED)).values()}

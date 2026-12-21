@@ -18,7 +18,7 @@ from src.endgame.planner import (
     matrix_team_counts, parse_team_value,
 )
 from src.endgame.tower_run import load_effects
-from src.endgame.wastes_run import load_features, load_resist
+from src.endgame.wastes_run import load_features, load_monsters, load_resist
 from src.endgame.wastes_tokens import load_gold
 
 logger = Logger.get_logger(__name__)
@@ -216,14 +216,17 @@ def wastes_level_picks(options):
     return tuple(level for level in WASTES_ALL_LEVELS if level in chosen)
 
 
-def plan_options(options, mode, wastes_gold=None, wastes_resist=None, tower_effects=None, wastes_features=None):
+def plan_options(options, mode, wastes_gold=None, wastes_resist=None, tower_effects=None, wastes_features=None,
+                 wastes_monsters=None):
     """存的选项 -> 这个玩法的 PlanOptions(和页面上排配队用的一样, 按这个本的打法改过, 见 for_style)。
-    wastes_gold / wastes_resist / wastes_features: 打本时读到的本期金色信物、每格的怪物抗性、海域特性;
+    wastes_gold / wastes_resist / wastes_features / wastes_monsters: 打本时读到的本期金色信物、每格的怪物抗性、海域特性、
+    放大镜里每只怪的属性;
     tower_effects: 深塔每层的怪和深境干扰(没给就读缓存)。"""
     if mode == MODE_WASTES:
         wastes_gold = load_gold() if wastes_gold is None else wastes_gold
         wastes_resist = load_resist() if wastes_resist is None else wastes_resist
         wastes_features = load_features() if wastes_features is None else wastes_features
+        wastes_monsters = load_monsters() if wastes_monsters is None else wastes_monsters
     auto = is_auto(options, mode)
     if mode == MODE_TOWER and auto:
         tower_effects = load_effects() if tower_effects is None else tower_effects
@@ -240,5 +243,6 @@ def plan_options(options, mode, wastes_gold=None, wastes_resist=None, tower_effe
                        wastes_gold=tuple(wastes_gold or ()),
                        wastes_resist=wastes_resist or {},
                        wastes_features=wastes_features or {},
+                       wastes_monsters=wastes_monsters or {},
                        tower_effects=tower_effects or {})
     return for_style(plan, auto)

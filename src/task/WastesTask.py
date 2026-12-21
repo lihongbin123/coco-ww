@@ -41,8 +41,9 @@ from src.endgame.team_code import (
     build_overrides, ensure_local_copy, note_program_f_press, put_opener_on_field, use_team_code,
 )
 from src.endgame.wastes_run import (
-    CARRY_POINT, CLOSE_POINT, LEVEL_RE, MAP_DOWN, MAP_UP, MODE_BUTTON, MODE_TABS, MODES_TITLE_RE, NAME_BELOW,
-    PAGE_DETAIL, PAGE_MAP,
+    CARRY_POINT, CLOSE_POINT, LEVEL_RE, MAP_DOWN, MAP_UP, MODE_BUTTON, MODE_TABS, MODES_TITLE_RE, MONSTER_TABS,
+    MONSTERS_TITLE_RE, NAME_BELOW, PAGE_DETAIL, PAGE_MAP, PAGE_MONSTERS, magnifier_point, monster_halves, monster_slots,
+    monster_tab, monsters_text, read_monsters,
     PAGE_MODES, PAGE_PICKER, PICKER_TITLE_X, PICKER_TRACK, PICKER_TRACK_TOP, START_POINT, TEAM_CIRCLES,
     UNLIMITED, VIEW_FORBIDDEN, VIEW_GAP, Text, digit_box, digit_point, find_cell, gold_stale, join, level_jobs,
     map_move, map_names, parse_count, parse_detail, parse_map, parse_page, parse_picker, resist_slots, resist_text,
@@ -177,6 +178,7 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         self.gold_checked = False  # 这次打本看过信物一览上这期的金色了(第一层看一次)
         self.gold_learned = False  # 这次打本挨个点开读过金色了(读不出也不再读)
         self.rover_seen = None  # 角色列表上看到的漂泊者形态
+        self.monsters_seen = {}  # 这次打本放大镜里读过的层 {层: {slot_id: (Monster, …)}}(重打这层不再读)
 
     # ---------------- 入口 ----------------
 
@@ -186,6 +188,7 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         self.planned = 0  # 这次排了几层(首页记「上次 x/y 层」)
         self.gold_checked = self.gold_learned = False
         self.rover_seen = None
+        self.monsters_seen = {}
         self.info_set(self.name, '准备配队')
         try:
             jobs = self.prepare_jobs()
@@ -261,14 +264,19 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         kind = parse_page(title)
         if not kind and re.search(r'周期挑战|週期挑戰', title):
             kind = PAGE_PERIODIC
-        if kind in ('', PAGE_DETAIL) and self.mode_panel_open():
-            kind = PAGE_MODES
+        if kind in ('', PAGE_DETAIL):
+            panel = self.panel_title()
+            if MODES_TITLE_RE.search(panel):
+                kind = PAGE_MODES
+            elif MONSTERS_TITLE_RE.search(panel):
+                kind = PAGE_MONSTERS
         return Page(kind or PAGE_UNKNOWN)
 
-    def mode_panel_open(self):
-        """「共鸣模态临时切换」面板开着: 它是叠在海域详情上的框, 标题(y≈172)比左上角标题那块(TITLE_BOX)低,
-        单独读(同深塔 formation.MODE_TITLE_BOX; 12-20 实机: 只看 TITLE_BOX 认不出, 开着的面板挡住后面的信物格)。"""
-        return bool(self.ocr(*self.ref_box(MODE_TITLE_BOX), match=MODES_TITLE_RE, name='wastes_mode_title'))
+    def panel_title(self):
+        """叠在海域详情上的框的标题: 「共鸣模态临时切换」、「怪物详情」(放大镜)。标题(y≈166~172)比左上角标题那块
+        (TITLE_BOX)低, 单独读(同深塔 formation.MODE_TITLE_BOX; 12-20 实机: 只看 TITLE_BOX 认不出, 开着的面板挡住后面的
+        信物格)。"""
+        return _join(self.ocr(*self.ref_box(MODE_TITLE_BOX), name='wastes_panel_title'))
 
     def wait_kind(self, kinds, time_out=8.0):
         page = self.wait_page(lambda item: item.kind in kinds, time_out=time_out)
@@ -282,7 +290,7 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             kind = self.read_page().kind
             if kind == PAGE_MAP:
                 return
-            if kind in (PAGE_PICKER, PAGE_MODES):
+            if kind in (PAGE_PICKER, PAGE_MODES, PAGE_MONSTERS):
                 self.send_key('esc', after_sleep=1.2)
                 continue
             if kind == PAGE_DETAIL:
@@ -372,6 +380,47 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
     def read_detail(self):
         return parse_detail(self.read_texts(self.next_frame()))
 
+    def look_monsters(self, job, detail):
+        """「怪物特性」写「无」的半场(无尽湍渊, 怪各是各的属性): 点那行右头的放大镜开「怪物详情」, 两个页签都读, esc 关掉。
+        返回 {半场: (Monster, …)}(没打开 / 没读到的半场不放)。12-21 用户: 无尽湍渊写着无, 其实有属性, 点放大镜看。"""
+        halves = monster_halves(detail)
+        if not halves:
+            return {}
+        self.click_ref(*magnifier_point(detail.halves[halves[0]]), after_sleep=1.0)
+        opened = self.wait_kind((PAGE_MONSTERS,), time_out=4) == PAGE_MONSTERS
+        found = {}
+        try:
+            if not opened:
+                self.capture(f'{job.level}_monsters_not_opened')
+                self.log_info(f'{job.label}: 怪物详情没打开, 当这层的怪不抗什么排')
+                return {}
+            for half in halves:
+                frame = self.next_frame()
+                for _ in range(2):
+                    if monster_tab(frame) == half:
+                        break
+                    self.click_ref(*MONSTER_TABS[half], after_sleep=0.8)
+                    frame = self.next_frame()
+                if monster_tab(frame) != half:
+                    logger.info(f'wastes {job.label}: 怪物详情没切到{WASTES_LABELS[half]}')
+                    continue
+                monsters = read_monsters(self.read_texts(frame), frame)
+                if monsters:
+                    found[half] = monsters
+                    logger.info(f'wastes {job.label} {WASTES_LABELS[half]} 怪: '
+                                + ', '.join(f'{monster.name}({ELEMENT_ZH.get(monster.element, "物理/没认出")})'
+                                            for monster in monsters))
+        finally:
+            # 关掉(esc; 海域详情上按 esc 没反应): 没认出来、其实开着的也关, 不然挡住后面的编队
+            for _ in range(2):
+                if not opened and self.read_page().kind != PAGE_MONSTERS:
+                    break
+                self.send_key('esc', after_sleep=1.2)
+                opened = False
+        self.log_info(f'{job.label} 怪物详情: ' + '; '.join(f'{WASTES_LABELS[half]} {monsters_text(found.get(half))}'
+                                                         for half in halves))
+        return found
+
     # ---------------- 一层 ----------------
 
     def enter_level(self, job):
@@ -413,12 +462,16 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             self.close_detail()
             return
         resist, features = resist_slots(job.level, detail), feature_slots(job.level, detail)
+        monsters = self.monsters_seen.get(job.level) or monster_slots(job.level, self.look_monsters(job, detail))
+        if monsters:
+            self.monsters_seen[job.level] = monsters
         try:
-            save_resist(resist, self.map_refresh, features=features)
+            save_resist(resist, self.map_refresh, features=features, monsters=monsters)
         except OSError as e:
             logger.warning(f'wastes: save resist failed: {e}')
         self.options = replace(self.options, wastes_resist={**self.options.wastes_resist, **resist},
-                               wastes_features={**self.options.wastes_features, **features})
+                               wastes_features={**self.options.wastes_features, **features},
+                               wastes_monsters={**self.options.wastes_monsters, **monsters})
         if self.config.get(self.CONFIG_TOKENS) and not self.gold_checked:
             self.check_gold()
         self.replan(job, '按这层的怪重排')
