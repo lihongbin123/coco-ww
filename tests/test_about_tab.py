@@ -81,6 +81,27 @@ class AboutTabTest(unittest.TestCase):
         defaults = [p['url'] for p in AboutTab._other_projects(make_config())]
         self.assertIn('https://github.com/ok-oldking/ok-script', defaults, '没配就还是 ok-script 那一串')
 
+    def test_desktop_shortcut_button(self):
+        self.assertIsNone(self.make_tab(make_config()).shortcut_button, '没配 desktop_shortcut 就没有这个按钮')
+        create = mock.Mock(return_value='C:/Users/me/Desktop/coco-ww.lnk')
+        tab = self.make_tab(make_config(desktop_shortcut=create))
+        self.assertEqual(tab.shortcut_button.text(), '创建桌面快捷方式')
+        with mock.patch.object(about_module, 'show_toast') as toast:
+            tab.shortcut_button.click()
+            create.assert_called_once_with()
+            self.assertEqual(toast.call_args.kwargs['tone'], 'success')
+            create.side_effect = OSError('桌面目录不让写')
+            tab.shortcut_button.click()
+            self.assertEqual(toast.call_args.kwargs['tone'], 'danger')
+            self.assertIn('桌面目录不让写', toast.call_args.args[1])
+
+    def test_desktop_shortcut_by_module_name(self):
+        tab = self.make_tab(make_config(desktop_shortcut=['os.path', 'normpath']))
+        with mock.patch('os.path.normpath', return_value='made') as create, \
+                mock.patch.object(about_module, 'show_toast'):
+            self.assertEqual(tab.create_desktop_shortcut(), 'made')
+            create.assert_called_once_with()
+
 
 class AppConfigTest(unittest.TestCase):
     """coco-ww 自己的 config: GitHub 按钮指 coco-ww, 相关项目是我们的仓库 + 上游 OKWW, Q群二维码图在仓库里。"""
@@ -98,6 +119,12 @@ class AppConfigTest(unittest.TestCase):
         card = config['qq_group_card']
         self.assertTrue(os.path.isfile(os.path.join(ROOT, card['image'])), card['image'])
         self.assertTrue(card['number'].isdigit())
+
+    def test_desktop_shortcut_function_exists(self):
+        import importlib
+        from config import config
+        module_name, func_name = config['desktop_shortcut']
+        self.assertTrue(callable(getattr(importlib.import_module(module_name), func_name)))
 
 
 if __name__ == '__main__':

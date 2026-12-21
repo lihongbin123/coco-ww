@@ -13,13 +13,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import cv2
+import numpy as np
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.char.BaseChar import Elements  # noqa: E402
 from src.endgame import wastes_run as run  # noqa: E402
 from src.endgame import wastes_tokens as tokens  # noqa: E402
 from src.endgame.axis_catalog import KIND_NATIVE, MODE_LABELS, MODE_WASTES, SOURCE_NATIVE, AxisEntry  # noqa: E402
-from src.endgame.planner import WASTES_ENDLESS, PlanOptions, plan_wastes  # noqa: E402
+from src.endgame.formation import ELEMENT_HUES  # noqa: E402
+from src.endgame.planner import WASTES_ENDLESS, WASTES_LOWER, WASTES_UPPER, PlanOptions, plan_wastes  # noqa: E402
 from src.endgame.roster import Roster  # noqa: E402
 from src.endgame.wastes_model import NEUTRAL  # noqa: E402
 
@@ -235,6 +239,75 @@ class DetailTest(unittest.TestCase):
             self.assertEqual(run.load_resist(path, now + datetime.timedelta(days=11)), expected)
             self.assertEqual(run.load_resist(path, now + datetime.timedelta(days=12)), {})  # 换期了
             self.assertEqual(run.load_resist(Path(folder) / 'none.json'), {})
+
+
+def monster_frame(elements, tab=WASTES_UPPER):
+    """怪物详情的假画面(2560x1440, 照 12-21 实机量的位置): 选中的页签土黄底; 每只怪「Lv.100」左边 50 见方的属性图标,
+    框线是属性色(None: 灰框 = 物理), 里面深色底。"""
+    frame = np.zeros((1440, 2560, 3), np.uint8)
+    x, y = run.MONSTER_TAB_PROBE[tab]
+    frame[y - 12:y + 12, x - 40:x + 40] = (91, 131, 163)
+    for (level_x, level_y), element in zip(((625, 848), (1273, 848), (1920, 848), (625, 1022)), elements):
+        left, top = level_x - 120, level_y - 23
+        frame[top:top + 49, left:left + 50] = (40, 40, 46)
+        if element is None:
+            color = (150, 150, 150)
+        else:
+            color = cv2.cvtColor(np.uint8([[[ELEMENT_HUES[element], 150, 220]]]), cv2.COLOR_HSV2BGR)[0, 0].tolist()
+        cv2.rectangle(frame, (left, top), (left + 49, top + 48), color, 3)
+    return frame
+
+
+class MonsterDetailTest(unittest.TestCase):
+    """无尽湍渊「怪物特性」写「无」, 放大镜里每只怪有属性(12-21 实机: 上下半各 3 只冷凝、1 只湮灭; 怪抗自己的属性)。
+    字是实机截图的 OCR(monsters_upper / monsters_lower), 画面是照实机位置画的假图标。"""
+    UPPER = (Elements.ICE, Elements.HAVOC, Elements.ICE, Elements.ICE)
+
+    def test_page_and_magnifier(self):
+        panel = run.join(run.texts_in(rows('monsters_upper'), 140, 130, 700, 200))  # 标题在共鸣模态面板标题那块
+        self.assertEqual(run.parse_page(panel), run.PAGE_MONSTERS)
+        detail = run.parse_detail(rows('detail_endless'))
+        self.assertEqual(run.monster_halves(detail), [WASTES_UPPER, WASTES_LOWER])
+        # 放大镜在「怪物特性」那行右头(实机 上半 336、下半 788; 这份 OCR 里「怪物特性无」在 796)
+        self.assertEqual([run.magnifier_point(detail.halves[half]) for half in run.monster_halves(detail)],
+                         [(2366, 336), (2366, 796)])
+        self.assertEqual(run.magnifier_point(run.Half(name='无尽湍渊', score=None, y=271)), (2366, 333))  # 没读到那行字
+        self.assertEqual(run.monster_halves(run.parse_detail(rows('detail_level9'))), [])  # 写了导电抗性: 不用看
+
+    def test_read_monsters(self):
+        frame = monster_frame(self.UPPER)
+        self.assertEqual(run.monster_tab(frame), WASTES_UPPER)
+        monsters = run.read_monsters(rows('monsters_upper'), frame)
+        self.assertEqual([monster.name for monster in monsters], ['破霜猎手', '刺玫菇', '釉变幼岩', '持刃贵族'])
+        self.assertEqual(tuple(monster.element for monster in monsters), self.UPPER)
+        self.assertEqual(run.monsters_text(monsters), '冷凝 3/4、湮灭 1/4')
+        small = cv2.resize(frame, (1920, 1080), interpolation=cv2.INTER_AREA)  # 1080p 一样认
+        self.assertEqual((run.monster_tab(small), run.read_monsters(rows('monsters_upper'), small)),
+                         (WASTES_UPPER, monsters))
+        # 下半(「LV.100」也认); 灰框(物理)不算抗什么, 但算在总数里
+        lower = monster_frame((Elements.HAVOC, None, Elements.ICE, Elements.ICE), tab=WASTES_LOWER)
+        self.assertEqual(run.monster_tab(lower), WASTES_LOWER)
+        found = run.read_monsters(rows('monsters_lower'), lower)
+        self.assertEqual([(monster.name, monster.element) for monster in found],
+                         [('矿岩熊蜂', Elements.HAVOC), ('雪鬃狼', None), ('釉变幼岩', Elements.ICE),
+                          ('持刃贵族', Elements.ICE)])
+        self.assertEqual(run.monsters_text(found), '冷凝 2/4、湮灭 1/4')
+        self.assertEqual((run.monsters_text(()), run.monsters_text(found[1:2])), ('没读到', '1 只都不抗'))
+        self.assertIsNone(run.monster_tab(np.zeros((1440, 2560, 3), np.uint8)))  # 两个页签都没亮: 还没开好
+
+    def test_monster_cache(self):
+        monsters = run.monster_slots(WASTES_ENDLESS, {WASTES_UPPER: (run.Monster('破霜猎手', Elements.ICE),
+                                                                     run.Monster('某怪', None)), WASTES_LOWER: ()})
+        self.assertEqual(list(monsters), [f'wastes|{WASTES_ENDLESS}|upper'])  # 没读到的半场不放
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'wastes_levels.json'
+            now = datetime.datetime(2026, 12, 21, 6, 0)
+            run.save_resist({}, datetime.timedelta(days=13), path, now, monsters=monsters)
+            run.save_resist({'wastes|9|upper': (Elements.WIND,)}, path=path, now=now)  # 合并, 读到的怪留着
+            self.assertEqual(run.load_monsters(path, now), monsters)
+            self.assertEqual(run.load_resist(path, now), {'wastes|9|upper': (Elements.WIND,)})
+            self.assertEqual(run.load_monsters(path, now + datetime.timedelta(days=14)), {})  # 换期了
+            self.assertEqual(run.load_monsters(Path(folder) / 'none.json'), {})
 
 
 PURPLE_NAMES = ['眷属-珍奇契约', '狂欢者—船长印章', '镌刻者—长夜孤灯', '希冀者—长夜孤灯', '编造者—长夜孤灯', '慰藉者—长夜孤灯']

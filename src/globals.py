@@ -16,6 +16,28 @@ class Globals:
         self._yolo_model = None
         self.mini_map_arrow = None
         self.logged_in = False
+        self._shortcut_checked = False
+
+    def on_show_main_window(self, main_window):
+        # 第一次打开 (老用户是更新到这一版后第一次打开) 在桌面建 coco-ww 快捷方式, 窗口出来以后再建
+        if self._shortcut_checked:
+            return
+        self._shortcut_checked = True
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(1500, self.create_desktop_shortcut_once)
+
+    def create_desktop_shortcut_once(self):
+        from src import desktop_shortcut
+        path = desktop_shortcut.ensure_on_first_run()
+        window = getattr(og, 'main_window', None)
+        if path is None or window is None:
+            return
+        try:
+            from ok.ui.qt.kit.feedback import show_toast
+            show_toast(window, "以后双击它就能启动, 也可以右键固定到任务栏。删了不会再自动建, 关于页能重新建。",
+                       title="桌面上建好了 coco-ww 快捷方式", tone="success", duration=10000)
+        except Exception as e:
+            logger.error("desktop shortcut toast failed", e)
 
     @property
     def yolo_model(self):
