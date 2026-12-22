@@ -1,6 +1,7 @@
 from src.Labels import Labels
 from src.char.Aemeath import Aemeath
 from src.char.Aalto import Aalto
+from src.char.Anna import Anna
 from src.char.Augusta import Augusta
 from src.char.Baizhi import Baizhi
 from src.char.BaseChar import BaseChar, CharType, Elements, get_default_buff_time
@@ -152,6 +153,7 @@ _char_dict_raw = {
                          'ring_index': Elements.ELECTRIC},
     Labels.char_lily: {'cls': Lily, 'char_type': CharType.HEALER, 'buff_time': 30,
                       'ring_index': Elements.SPECTRO},
+    Labels.char_anna: {'cls': Anna, 'char_type': CharType.SUB_DPS, 'ring_index': Elements.FIRE},
 }
 
 char_dict = {}

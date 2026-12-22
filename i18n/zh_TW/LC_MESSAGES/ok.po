@@ -2300,6 +2300,9 @@ msgstr "編輯帳號順序、啟用狀態、執行任務及任務設定。"
 msgid "Lily"
 msgstr "莉莉"
 
+msgid "Anna"
+msgstr "安娜"
+
 msgid "Qingxiao"
 msgstr "清宵"
 

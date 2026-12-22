@@ -2222,6 +2222,9 @@ msgstr "编辑账号顺序、启用状态、执行任务及任务配置。"
 msgid "Lily"
 msgstr "莉莉"
 
+msgid "Anna"
+msgstr "安娜"
+
 msgid "Qingxiao"
 msgstr "清宵"
 
