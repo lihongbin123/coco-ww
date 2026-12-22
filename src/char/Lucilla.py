@@ -52,9 +52,18 @@ class Lucilla(BaseChar):
         if self.try_liberation():
             return True
 
+        if not self.task.use_liberation:
+            # 关了放大招: 相片攒满也没处用, 不攒。E 好了打一发追光, 没好打一轮普攻, 拿点协奏就走
+            if self.resonance_available():
+                self.focus_shot()
+                self.sleep(1.0)
+            else:
+                self.focus_a3()
+            return False
+
         while self.field_time() < self.CHARGE_TIME_OUT:
-            # 能量满但放不出(短CD / 切回来UI没渲染好 / 大世界关了放大招) -> 别空攒, 切人
-            if self.energy_full() and not self.can_liberate():
+            # 能量满但放不出(短CD / 切回来UI没渲染好) -> 别空攒, 切人
+            if self.energy_full() and not self.liberation_available():
                 self.logger.info('Lucilla energy full but liberation not castable, switch')
                 break
             # 能量没满且大招长 CD -> 不攒满, E 好了打一发追光(印象和协奏都留着)再走

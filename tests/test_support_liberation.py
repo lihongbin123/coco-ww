@@ -137,6 +137,27 @@ class LucillaCastTest(unittest.TestCase):
         char.is_current_char = False
         self.assertTrue(char.liberation_available())
 
+    def turned_off(self, lib, resonance):
+        """关了放大招, 从上场走到切人, 返回她做了什么。"""
+        char, task = self.lucilla(lib=lambda t: lib)
+        task.use_liberation = False
+        done = []
+        char.click_echo = lambda *a, **k: done.append('声骸')
+        char.resonance_available = lambda *a, **k: resonance
+        char.focus_shot = lambda: done.append('追光')
+        char.focus_a3 = lambda: done.append('普攻')
+        char.switch_next_char = lambda *a, **k: done.append('切人')
+        char.field_time = task.now
+        char.do_perform()
+        self.assertEqual(char.presses, [])  # 没按过 R
+        return done
+
+    def test_liberation_turned_off_still_fights(self):
+        # 801698b 只拦住了放大招那一步, 后面「能量满了放不出就切人」又把她送走, 上场 0.9 秒就走
+        for lib in (LIT, 0):
+            self.assertEqual(self.turned_off(lib, True), ['声骸', '追光', '切人'], lib)
+            self.assertEqual(self.turned_off(lib, False), ['声骸', '普攻', '切人'], lib)
+
     def test_cast(self):
         # 图标亮着按 R, 0.05 秒后 HUD 消失进演出: 记放出、等演出完、按住普攻打追忆、切人
         char, task = self.lucilla(lib=lambda t: LIT if t < 0.05 else 0, hud=lambda t: t < 0.05 or t > 4.5)
