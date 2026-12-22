@@ -103,6 +103,8 @@ class RealShortcutTest(unittest.TestCase):
         from win32com.shell import shell
 
         with tempfile.TemporaryDirectory() as base:
+            # GitHub 的机器上临时目录是短写法 (C:\Users\RUNNER~1), 存进 .lnk 会被系统展开成长的, 先展开再比
+            base = os.path.realpath(base)
             root = make_install(base)
             desktop = Path(base) / "Desktop"
             path = desktop_shortcut.create(desktop=desktop, root=root)
