@@ -306,7 +306,8 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
                     self.config[name_key] = option
                     logger.info(f'migrate {name_key}={value} -> {option}')
                 continue
-            names = BossBook.known_options(category)
+            names = [n for n in BossBook.known_options(category)
+                     if BossBook.realm_of(n) not in BossBook.ADDED_AFTER_INDEX]
             index = self.config.get(index_key, 1)
             if isinstance(index, int) and 1 <= index <= len(names):
                 self.config[name_key] = names[index - 1]

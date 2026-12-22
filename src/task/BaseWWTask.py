@@ -39,6 +39,8 @@ BookRow = namedtuple('BookRow', 'name y btn nest kind')
 BookButton = namedtuple('BookButton', 'cy box kind')
 # 读一屏的结果：Boss 行、签名（翻到底判断用）、列表里所有字的高度（估露出多高用）
 BookPage = namedtuple('BookPage', 'rows sig text_ys')
+# 列表右边的滚动条：滑块上沿、下沿、轨道顶（屏高占比）
+BookBar = namedtuple('BookBar', 'top bottom track_top')
 
 
 class BaseWWTask(BaseTask):
@@ -1254,6 +1256,14 @@ class BaseWWTask(BaseTask):
     BOOK_ROW_FULL_H = 0.10
     # 翻页后高度差不到这么多、字也差不多的文字不跟着列表滚：是列表外面的提示条
     BOOK_FIXED_DY = 0.003
+    # 翻页优先点列表右边的滚动条：后台滚轮游戏按真实鼠标在哪找该滚的控件，鼠标不在列表上就滚不动
+    # （2026-12-22 实机：找伪作的神王只读到第一屏就报没找到）；点滚动条不看鼠标。认不出滚动条才用滚轮。
+    # 2K 三个分类实测：滑块 x 2488~2495、灰度 215，细线 x 2490~2493 比两边暗；点在滑块下面，下沿跳到点的地方，
+    # 点在上面，上沿跳过去。轨道底在 y 1277，点 1274 没反应，点 1268 一下到底
+    BOOK_BAR_X = 2491.5 / 2560
+    BOOK_BAR_END = 1277 / 1440
+    BOOK_BAR_LAST = 1268 / 1440
+    BOOK_BAR_SLACK = 8 / 1440  # 滑块离头尾不到这么多就算到头
     # 滚轮放在每行左半边名字那一段。中间那排奖励图标（x≈0.63~0.83）自己能横着滚，滚轮落在上面只滚图标、
     # 列表不动，会被当成翻到底而报错（2026-11-22 实机截图）。列表没动时换到头像那一段（x≈0.39~0.45）再滚一次，
     # 两处都不动才算到头；换过去能滚就以后都用那一处
@@ -1412,8 +1422,54 @@ class BaseWWTask(BaseTask):
                 scan[key] = keep[key]
         return scan
 
+    def _book_bar(self):
+        """列表滚动条 BookBar(滑块上沿, 下沿, 轨道顶)（屏高占比），认不出（一屏放得下、不在这一页）返回 None。"""
+        frame = self.frame
+        if frame is None:
+            return None
+        h, w = frame.shape[:2]
+
+        def strip(x1, x2):
+            part = frame[:int(self.BOOK_BAR_END * h), round(x1 * w / 2560):round(x2 * w / 2560), :3]
+            return part.astype(np.float32).mean(axis=(1, 2))
+
+        middle, side = strip(2490, 2494), np.minimum(strip(2480, 2485), strip(2499, 2504))
+        thumb = (middle > 200) & (middle < 232) & (middle - side > 25)
+        edges = np.flatnonzero(np.diff(np.concatenate(([0], thumb.astype(np.int8), [0]))))
+        if not len(edges):
+            return None
+        top, bottom = max(zip(edges[::2], edges[1::2]), key=lambda r: r[1] - r[0])
+        if bottom - top < 0.015 * h:
+            return None
+        # 轨道顶：上面提示条多少不一样，各分类不在同一高度；从滑块往上走到细线没了为止（隔两行还暗就接着走）
+        track, y = top, top
+        while y > 0 and track - y < 3:
+            y -= 1
+            if side[y] - middle[y] > 8:
+                track = y
+        return BookBar(float(top / h), float(bottom / h), float(track / h))
+
+    def _book_bar_target(self, up):
+        """翻一页该点滚动条的哪儿（屏高占比）；往上直接回顶。认不出滚动条、已经到头返回 None。"""
+        bar = self._book_bar()
+        if bar is None:
+            return None
+        if up:
+            return bar.track_top + 5 / 1440 if bar.top - bar.track_top > self.BOOK_BAR_SLACK else None
+        if bar.bottom > self.BOOK_BAR_LAST - self.BOOK_BAR_SLACK:
+            return None
+        # 一次翻不到半个「列表高 - 一行」：每一行至少在两屏里整行露出来（学新名字要读到 2 次）
+        view = self.BOOK_BAR_END - bar.track_top
+        step = max(0.1, (view - self.BOOK_ROW_FULL_H) / 2.2 / view) * (bar.bottom - bar.top)
+        return min(self.BOOK_BAR_LAST, bar.bottom + step)
+
     def _scroll_book(self, scan, page, ticks, x=None):
-        self.scroll_relative(x or scan['scroll_xs'][0], self._book_scroll_y(page), ticks)
+        """翻列表（ticks 正数往上）：点滚动条；指定了 x 或者滚动条用不上时在 x 处滚轮。"""
+        bar_y = self._book_bar_target(ticks > 0) if x is None else None
+        if bar_y is not None:
+            self.click_relative(self.BOOK_BAR_X, bar_y)
+        else:
+            self.scroll_relative(x or scan['scroll_xs'][0], self._book_scroll_y(page), ticks)
         self.sleep(0.6)
 
     def _book_scroll_retry(self, scan, page, ticks, read):
@@ -1430,13 +1486,20 @@ class BaseWWTask(BaseTask):
     def _scroll_book_to_top(self, scan, page, max_scrolls=8):
         """往上滚到列表顶。返回 (动过没有, 最后一屏的签名)。
 
-        一次都没滚动时换个地方再试一次再认定本来就在顶上（滚轮可能落在能横着滚的奖励图标上）。
+        滚动条看得出已经在顶上就不滚；看不出的，一次都没滚动时换个地方再试一次再认定本来就在顶上
+        （滚轮可能落在能横着滚的奖励图标上）。
         """
+        def at_top():
+            bar = self._book_bar()
+            return bar is not None and bar.top - bar.track_top <= self.BOOK_BAR_SLACK
+
         def read():
             self.next_frame()
             return self._read_book_rows(scan)
 
         moved = False
+        if at_top():
+            return moved, page.sig
         for _ in range(max_scrolls):
             self._scroll_book(scan, page, self.BOOK_SCROLL_TICKS * 3)
             new = read()
@@ -1445,6 +1508,8 @@ class BaseWWTask(BaseTask):
             if new.sig == page.sig:
                 break
             moved, page = True, new
+            if at_top():
+                break
         return moved, page.sig
 
     def click_book_target_by_name(self, category, target='', serial=0, max_pages=30):
