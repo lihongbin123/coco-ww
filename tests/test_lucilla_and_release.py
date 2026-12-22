@@ -25,7 +25,7 @@ class LucillaLiberationTest(unittest.TestCase):
         char = Lucilla(SimpleNamespace(use_liberation=use_liberation), 0, char_type=CharType.SUB_DPS)
         char.liberation_available = lambda *args, **kwargs: True
         char.echo_available = lambda *args, **kwargs: False
-        char.perform_liberation = lambda: calls.append('大招')
+        char.perform_liberation = lambda: calls.append('大招') or True
         char.switch_next_char = lambda *args, **kwargs: calls.append('切人')
         return char, calls
 
