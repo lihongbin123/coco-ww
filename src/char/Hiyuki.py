@@ -102,6 +102,11 @@ class Hiyuki(BaseChar):
     LIB2_HEAVY_GONE: float = 0.2
     # lib2 CD 等待时间 (秒)
     HOLD_LIB_CD_WAIT: float = 1.5
+    # 按住 R 这么久之内不判脱战: 蓄力 1.6~3.5 秒 HUD 还在, 接着收刀演出 HUD 一灭就锁不到怪, 那一刻去找怪会判成脱战。
+    # 实机从按住到 HUD 灭最长 5.2 秒; 过了还没放出来就照常判, 怪死光了不干按着
+    HOLD_LIB_NO_CHECK: float = 6.0
+    # 收刀演出每次 6.0 秒(时停), 演完 HUD 才回来。等到这么久还没回来 = 怪死完出结算了
+    LIB2_ANIMATION_CAP: float = 8.0
     # 重击/大招前等"重新锁定敌人(has_long_action2)"的最长等待 (秒): 超时仍未锁上则跳过本次, 不空招
     WAIT_LOCK_TIME_OUT: float = 2.0
     # 一大(最多 16s) + 二大(最多 16s) 一次上场可能超过默认 30 秒
@@ -693,22 +698,34 @@ class Hiyuki(BaseChar):
         self.logger.debug('hold_liberation start')
         start = time.time()
         try:
-            while self.task.in_team()[0] and (self.liberation_available() or self.task.get_cd('liberation') <= self.HOLD_LIB_CD_WAIT) and time.time() - start < self.HOLD_LIB_TIME_OUT:
-                if time.time() - start > last_click:
-                    self.task.send_key_down(self.get_liberation_key())
-                    last_click += 0.2
-                self.sleep(0.05)
+            try:
+                while self.task.in_team()[0] and (self.liberation_available() or self.task.get_cd('liberation') <= self.HOLD_LIB_CD_WAIT) and time.time() - start < self.HOLD_LIB_TIME_OUT:
+                    self.task.in_liberation = time.time() - start < self.HOLD_LIB_NO_CHECK
+                    if time.time() - start > last_click:
+                        self.task.send_key_down(self.get_liberation_key())
+                        last_click += 0.2
+                    self.sleep(0.05)
+            finally:
+                self.task.send_key_up(self.get_liberation_key())  # 按着的时候怪死了会抛脱战, 不松的话 R 一直按着
+            if time.time() - start < self.HOLD_LIB_TIME_OUT:
+                self.reset_lib2()  # 按满了还没放出来的话进度留着, 下次接着放
+            self.task.in_liberation = True
+            self.wait_lib2_animation()
         finally:
-            self.task.send_key_up(self.get_liberation_key())  # 按着的时候怪死了会抛脱战, 不松的话 R 一直按着
-        held = time.time() - start
-        self.task.in_liberation = True
-        self.task.wait_until(lambda: self.task.in_team()[0], time_out=3)
-        self.task.in_liberation = False
+            self.task.in_liberation = False
         self.add_freeze_duration(start, time.time() - start)
         self.logger.info(f'hold_liberation end {time.time() - start}')
-        if held < self.HOLD_LIB_TIME_OUT:
-            self.reset_lib2()  # 按满了还没放出来的话进度留着, 下次接着放
         return True
+
+    def wait_lib2_animation(self):
+        """等收刀演出放完、HUD 回来。这一刀常把一波怪清光, 新的一波在演完后 1.2 秒左右刷出来(12-22 海墟), 等满了再找怪正好赶上。"""
+        start = time.time()
+        while not self.task.in_team()[0]:
+            if time.time() - start > self.LIB2_ANIMATION_CAP:
+                self.task.in_liberation = False
+                self.task.raise_not_in_combat('hiyuki lib2 animation too long, the boss was killed by it')
+            self.task.stop_after_fight()  # 自动打本: 这一刀打死了 Boss, 结算页出来了就不等满
+            self.task.next_frame()
 
     def get_switch_priority(self, current_char=None, has_intro=False, target_low_con=False):
         if has_intro and current_char and current_char.char_name in {'char_linnai', 'char_lucilla'}:

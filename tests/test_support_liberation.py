@@ -1,7 +1,8 @@
 """绯洛穗三个人的大招时机:
 - 洛瑟菈(src/char/Lucilla.py): 大招图标真亮着才按 R(特效飘过图标的几个白点不算), 没放出来不当放了;
 - 穗穗(src/char/Suisui.py): 普攻把三段回路打满了才放大招(放完人在天上, 没满的话还得落地补普攻);
-- 绯雪(src/char/Hiyuki.py): 按住 R 放归刃时怪死了抛脱战, R 要松开; 没放出来的话进度留着。
+- 绯雪(src/char/Hiyuki.py): 按住 R 放归刃时怪死了抛脱战, R 要松开; 没放出来的话进度留着;
+  蓄力和 6 秒收刀演出期间不判脱战, 等 HUD 回来才算放完。
 
 在 coco-ww 根目录跑:  python\\python.exe -X utf8 tests\\test_support_liberation.py
 """
@@ -77,6 +78,12 @@ class FakeTask:
             if post_action:
                 post_action()
             self.next_frame()
+
+    def stop_after_fight(self):
+        pass
+
+    def raise_not_in_combat(self, message):
+        raise RuntimeError(message)
 
     def send_key_down(self, key):
         self.events.append((self.now(), 'down'))
@@ -283,6 +290,48 @@ class HiyukiHoldLiberationTest(unittest.TestCase):
             char.hold_liberation()
         self.assertEqual([kind for _, kind in task.events], ['down', 'up'])
         self.assertEqual(char.lib2_count, 3)
+        self.assertFalse(task.in_liberation)
+
+    def test_no_combat_check_until_animation_ends(self):
+        # 实机: 按住 3.8 秒 HUD 灭, 收刀演出 6 秒。HUD 灭的那一刻和整段演出里都不能去找怪, 演完马上交回去
+        char, task = self.hiyuki(lib=lambda t: 0.26, hud=lambda t: t < 3.8 or t > 9.8)
+        checked = []
+
+        def sleep(seconds, *args, **kwargs):
+            self.clock.sleep(seconds)
+            if not task.in_liberation:
+                checked.append(task.now())
+
+        char.sleep = sleep
+        task.next_frame = lambda: sleep(FRAME)
+        self.assertTrue(char.hold_liberation())
+        self.assertEqual(checked, [])
+        self.assertAlmostEqual(task.now(), 9.8, delta=0.1)
+        self.assertFalse(task.in_liberation)
+        self.assertEqual(char.lib2_count, 0)
+
+    def test_combat_checked_again_when_not_cast(self):
+        # 按了 6 秒还没放出来: 照常判脱战, 怪死光了不干按着
+        char, task = self.hiyuki(lib=lambda t: 0.26)
+        checked = []
+
+        def sleep(seconds, *args, **kwargs):
+            self.clock.sleep(seconds)
+            if not task.in_liberation:
+                checked.append(task.now())
+
+        char.sleep = sleep
+        char.hold_liberation()
+        self.assertAlmostEqual(checked[0], char.HOLD_LIB_NO_CHECK, delta=0.15)
+
+    def test_result_page_after_kill(self):
+        # 怪死完出结算, HUD 不回来: 等过演出就按脱战交回去, 不卡住
+        char, task = self.hiyuki(lib=lambda t: 0.26, hud=lambda t: t < 2)
+        with self.assertRaises(RuntimeError):
+            char.hold_liberation()
+        self.assertAlmostEqual(task.now(), 2 + char.LIB2_ANIMATION_CAP, delta=0.2)
+        self.assertFalse(task.in_liberation)
+        self.assertEqual(char.lib2_count, 0)
 
 
 if __name__ == '__main__':
