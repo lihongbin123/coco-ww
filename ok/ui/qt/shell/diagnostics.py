@@ -2,12 +2,11 @@
 
 import os
 import threading
-import zipfile
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication
 
-from ok.util.explorer import open_explorer_folder, reveal_in_explorer
+from ok.util.explorer import open_explorer_folder
 from ok.util.logger import Logger
 
 logger = Logger.get_logger(__name__)
@@ -36,27 +35,12 @@ def open_log_folder() -> None:
     open_explorer_folder(Path.cwd() / "logs")
 
 
-def export_logs() -> None:
+def open_log_export(button) -> None:
+    """Open the app's log export dialog; config ``log_export`` is its ``[module, function]``, called with ``button``."""
+    import importlib
     from ok import og
-    from ok.ui.qt.util.Alert import alert_error
-    from ok.util.file import get_downloads_folder
-    app_name = og.config.get('gui_title')
-    downloads_path = Path(get_downloads_folder())
-    zip_path = downloads_path / f"{app_name}-log.zip"
-    try:
-        downloads_path.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
-            for folder in ("screenshots", "logs"):
-                source_dir = Path.cwd() / folder
-                if not source_dir.is_dir():
-                    continue
-                for file_path in source_dir.rglob("*"):
-                    if file_path.is_file():
-                        archive.write(file_path, file_path.relative_to(Path.cwd()))
-        reveal_in_explorer(zip_path)
-    except Exception as e:
-        alert_error(f"{og.app.tr('Export failed')}: {e}", tray=True)
-        logger.error('export_logs exception', e)
+    module_name, function_name = og.config['log_export']
+    getattr(importlib.import_module(module_name), function_name)(button)
 
 
 def _ocr_log() -> None:

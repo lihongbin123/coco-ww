@@ -224,7 +224,7 @@ class MainWindow(KitWindow):
             self.add_page(self.schedule_tab, "calendar", self.tr('Schedule'), SECTION_RUN)
 
         from ok.ui.qt.shell.log_page import LogPage
-        self.log_page = LogPage()
+        self.log_page = LogPage(export=bool(config.get('log_export')))
         self.add_page(self.log_page, "file", self.tr('Log'), SECTION_RUN)
 
         notification_tab = None

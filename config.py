@@ -191,6 +191,8 @@ config = {
     'my_app': ['src.globals', 'Globals'],
     # 关于页「创建桌面快捷方式」按钮调的函数 (第一次打开会自动建一次, 见 src/desktop_shortcut.py)
     'desktop_shortcut': ['src.desktop_shortcut', 'create'],
+    # 日志页和连接弹窗的「导出日志」按钮: 按遇到的问题挑日志打包 (见 src/log_export.py)
+    'log_export': ['src.gui.LogExport', 'open_dialog'],
     'start_timeout': 120,  # default 60
     'wait_until_settle_time': 0,
     # required if using feature detection

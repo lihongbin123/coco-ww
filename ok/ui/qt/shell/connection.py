@@ -161,8 +161,8 @@ class ConnectionPopover(Popover):
         self.interaction_group = OptionGroup()
         self.interaction_group.selected.connect(self._on_interaction_picked)
 
-        export_button = Button(_t("StartTab", "Export Logs"), "export", "subtle", "small")
-        export_button.clicked.connect(diagnostics.export_logs)
+        self.export_button = Button(_t("StartTab", "Export Logs"), "export", "subtle", "small")
+        self.export_button.clicked.connect(self._export_logs)
         folders_button = Button(self.tr("Open folder"), "folder", "subtle", "small")
         folders_menu = QMenu(folders_button)
         folders_menu.addAction(_t("StartTab", "Install Folder"), diagnostics.open_install_folder)
@@ -176,7 +176,7 @@ class ConnectionPopover(Popover):
         ocr_button.clicked.connect(diagnostics.ocr_log)
         tools = QHBoxLayout()
         tools.setSpacing(2)
-        for button in (export_button, folders_button, log_button, ocr_button):
+        for button in (self.export_button, folders_button, log_button, ocr_button):
             tools.addWidget(button)
         tools.addStretch(1)
 
@@ -257,6 +257,10 @@ class ConnectionPopover(Popover):
             self.reposition()
 
     # --- actions --------------------------------------------------------------
+
+    def _export_logs(self) -> None:
+        self.close_popover()
+        diagnostics.open_log_export(self.export_button)
 
     def _on_window_picked(self, index: int) -> None:
         from ok import og
