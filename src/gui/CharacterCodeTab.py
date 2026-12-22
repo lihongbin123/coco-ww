@@ -34,7 +34,8 @@ from src.char.CustomCharLoader import (
     TEAM_CODE_MODE_BUILTIN, TEAM_CODE_MODE_IMPORT, TEAM_CODE_STATE_NONE,
     changed_import_members, create_custom_team, team_runs_custom_code, delete_custom_team, drifted_team_members,
     export_custom_team, get_custom_team_folder, get_english_char_name, get_team_key,
-    import_custom_team, inspect_team_archive, list_custom_teams, normalize_custom_teams, normalize_team_code,
+    import_custom_team, inspect_team_archive, keep_drifted_code_as_import, list_custom_teams,
+    normalize_custom_teams, normalize_team_code,
     normalize_team, read_builtin_char_code, read_team_char_code, read_team_manifest,
     save_team_code_as_import, switch_all_teams_code_mode, switch_team_code_mode, team_code_state,
 )
@@ -74,7 +75,7 @@ TEAM_CODE_STATE_ROLE = Qt.UserRole + 1
 
 
 def _state_colors(state):
-    custom = state in (TEAM_CODE_MODE_IMPORT, "custom")
+    custom = state in (TEAM_CODE_MODE_IMPORT, "custom", "edited")
     return TEAM_CODE_STATE_COLORS[TEAM_CODE_MODE_IMPORT if custom else TEAM_CODE_MODE_BUILTIN]
 
 
@@ -139,21 +140,26 @@ class TeamListDelegate(QStyledItemDelegate):
 
 
 TEAM_DOT_CUSTOM = "custom"
+TEAM_DOT_EDITED = "edited"
 
 
 def team_dot_state(team, state):
     """圆点按实际在跑的代码画: 导入的、或者直接写在队伍目录里和内置不一样的, 都算自定义(蓝);
-    只有真在跑内置代码才红。state 仍是 team_code_state 的结果, 切换按钮照旧只认它。"""
+    只有真在跑内置代码才红。state 仍是 team_code_state 的结果, 切换按钮照旧只认它。
+
+    内置模式下的内置代码副本比现在的内置代码旧了也跑现在的内置代码, 照样红; 副本被手改过、跑的是改过的代码才蓝。"""
     if state == TEAM_CODE_MODE_IMPORT:
         return state
     if state == TEAM_CODE_MODE_BUILTIN:
-        return state
+        return TEAM_DOT_EDITED if team_runs_custom_code(team) else state
     return TEAM_DOT_CUSTOM if team_runs_custom_code(team) else TEAM_CODE_MODE_BUILTIN
 
 
 def team_state_tooltip(state):
     if state == TEAM_DOT_CUSTOM:
         return "自定义代码生效中（直接写在队伍目录里，没有导入副本）"
+    if state == TEAM_DOT_EDITED:
+        return "内置模式下改过的代码生效中"
     if state == TEAM_CODE_MODE_IMPORT:
         return translate_ui("Imported code is in effect")
     if state == TEAM_CODE_MODE_BUILTIN:
@@ -2140,7 +2146,8 @@ class CharacterCodeTab(CustomTab):
                 return
         try:
             if keep_drifted:
-                save_team_code_as_import(team, {})
+                # 只把对不上的存成导入代码; 内置模式下别人现在跑的是内置代码, 不能拿它顶掉导入的轴
+                keep_drifted_code_as_import(team)
             if team_code_state(team) != target:
                 switch_team_code_mode(team, target)
             reloaded = self._reload_live_team_code(team)
