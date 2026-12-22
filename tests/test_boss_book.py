@@ -2,6 +2,7 @@
 
 列表数据是 2026-11-19 2K 实机一页页滚下来的 OCR 原文和按钮位置(tests/data/boss_book_pages_2560x1440.json)，
 带着真实的 OCR 错字(魇→魔、囮→四/@、维→維 ...)。
+2026-12-22 又录了一份 4.0 的(boss_book_pages_4.0_…)：最上面有「限时提前开放」分组(主线没推完的号才有)，多了新联邦。
 
 在 coco-ww 根目录跑:  python\\python.exe -X utf8 tests\\test_boss_book.py
 """
@@ -20,6 +21,14 @@ from src.task.FarmEchoTask import FarmEchoTask
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'boss_book_pages_2560x1440.json')
 with open(DATA, encoding='utf-8') as f:
     PAGES = json.load(f)
+with open(DATA.replace('pages_', 'pages_4.0_'), encoding='utf-8') as f:
+    PAGES_40 = json.load(f)
+
+
+def recorded(category):
+    """(哪份录的页, 那时列表里该有的 Boss)：11 月那份没有 4.0 新出的，也没有「限时提前开放」分组。"""
+    names = BossBook.SEED_NAMES[category]
+    return [(PAGES, [n for n in names if n not in BossBook.ADDED_AFTER_INDEX]), (PAGES_40, names)]
 
 
 class FakeBookTask(FarmEchoTask):
@@ -27,11 +36,12 @@ class FakeBookTask(FarmEchoTask):
     width = 2560
     height = 1440
     game_lang = 'zh_CN'
+    frame = None  # 没有画面认不出滚动条，走滚轮
 
     @classmethod
-    def make(cls, category):
+    def make(cls, category, pages=PAGES):
         task = object.__new__(cls)
-        task.pages = PAGES[category]
+        task.pages = pages[category]
         task.page = 0
         task.clicked = None
         task.logs = []
@@ -100,22 +110,25 @@ class PickByNameTest(BookLearnSandbox):
         self.assertTrue(0 <= task.clicked.y / task.height - name_y <= 0.06)
 
     def test_every_boss_challenge_by_name(self):
-        for target in BossBook.SEED_NAMES['qiangdi']:
-            task = FakeBookTask.make('qiangdi')
-            name = task.click_book_target_by_name('qiangdi', target)
-            self.assert_clicked_row(task, name, target)
+        for pages, names in recorded('qiangdi'):
+            for target in names:
+                task = FakeBookTask.make('qiangdi', pages)
+                name = task.click_book_target_by_name('qiangdi', target)
+                self.assert_clicked_row(task, name, target)
 
     def test_every_weekly_by_name(self):
-        for target in BossBook.SEED_NAMES['zhange']:
-            task = FakeBookTask.make('zhange')
-            name = task.click_book_target_by_name('zhange', target)
-            self.assert_clicked_row(task, name, target)
+        for pages, names in recorded('zhange'):
+            for target in names:
+                task = FakeBookTask.make('zhange', pages)
+                name = task.click_book_target_by_name('zhange', target)
+                self.assert_clicked_row(task, name, target)
 
     def test_every_special_nightmare_by_name(self):
-        for target in BossBook.SEED_NAMES['mengyan']:
-            task = FakeBookTask.make('mengyan')
-            name = task.click_book_target_by_name('mengyan', target)
-            self.assert_clicked_row(task, name, target)
+        for pages, names in recorded('mengyan'):
+            for target in names:
+                task = FakeBookTask.make('mengyan', pages)
+                name = task.click_book_target_by_name('mengyan', target)
+                self.assert_clicked_row(task, name, target)
 
     def test_index_counts_rows_not_headers(self):
         # 旧代码选第 10/14/20 个分别点到叹息古龙/无冠者/聚械机偶(实机 2026-11-19)
@@ -234,6 +247,7 @@ class WeeklyLabelTest(BookLearnSandbox):
         self.assertEqual(len(options), len(BossBook.SEED_NAMES['zhange']))
         self.assertIn('鸣钟之龟（昔日咏叹之钟）', options)
         self.assertIn('天演溯心（定序诸理之律）', options)
+        self.assertIn('沙多里斯（划定时代之锚）', options)
         for option, realm in zip(options, BossBook.SEED_NAMES['zhange']):
             self.assertNotEqual(option, realm, realm)
             self.assertEqual(BossBook.realm_of(option), realm)
@@ -249,7 +263,7 @@ class WeeklyLabelTest(BookLearnSandbox):
 
     def test_every_weekly_option_clicks_its_row(self):
         for option in BossBook.known_options('zhange'):
-            task = FakeBookTask.make('zhange')
+            task = FakeBookTask.make('zhange', PAGES_40)
             name = task.click_book_target_by_name('zhange', BossBook.realm_of(option))
             PickByNameTest.assert_clicked_row(self, task, name, BossBook.realm_of(option))
             self.assertTrue(any(option in m for m in task.logs), task.logs)  # 日志里也写 Boss 名

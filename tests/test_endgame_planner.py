@@ -140,6 +140,20 @@ class BestPerTeamTest(unittest.TestCase):
         self.assertEqual(best.entry.kind, KIND_WHEELCHAIR)
         self.assertEqual(best.entry.version, '1.0.3')
 
+    def test_rover_forms_are_different_teams(self):
+        """同样三个人、漂泊者形态不一样的轴各留一份(同一作者同一个包名也是): 以前只看三个人, 只剩分高的那个形态,
+        打本时漂泊者是另一个形态这队就没了。没有漂泊者的照旧一队一份。"""
+        team = ('Hsin', 'Rover', 'Suisui')
+        roster = roster_of('Hsin', 'Suisui')
+        entries = [axis(team, rover_form=Elements.ELECTRIC, version='1.0.3'),
+                   axis(team, rover_form=Elements.SPECTRO, version='1.0.0'),
+                   axis(team, rover_form=Elements.ELECTRIC, version='1.0.1')]
+        best = best_per_team([evaluate(entry, roster, MODE_TOWER) for entry in entries])
+        self.assertEqual(sorted((candidate.entry.rover_form.name, candidate.entry.version) for candidate in best),
+                         [('ELECTRIC', '1.0.3'), ('SPECTRO', '1.0.0')])
+        self.assertEqual(planner.team_form_key(axis(HSIN, rover_form=Elements.ELECTRIC)),
+                         planner.team_form_key(axis(HSIN)))
+
     def test_local_copy_breaks_ties_between_authors(self):
         roster = roster_of(*HSIN)
         entries = [axis(HSIN, author='甲', timestamp=5), axis(HSIN, author='乙', local_folder='here', timestamp=1)]
@@ -1305,6 +1319,15 @@ class FillTest(unittest.TestCase):
         team, = planner.fill_teams({'Zhezhi': 1, 'Phoebe': 1, ROVER: 1}, roster, MODE_MATRIX,
                                    rover_form=Elements.ELECTRIC)
         self.assertEqual(team.entry.rover_form, Elements.ELECTRIC)
+
+    def test_fill_uses_the_form_read_in_game(self):
+        """打本时读到了漂泊者现在的形态(options.rover_form), 凑数没另给形态也按它凑: 以前四个形态里挑分高的凑,
+        凑出别的形态又被 evaluate 按现在的形态剔掉, 这一队就凑不出来。"""
+        roster = roster_of('Zhezhi', 'Phoebe', 'Rover')
+        for form in ROVER_FORMS:
+            team, = planner.fill_teams({'Zhezhi': 1, 'Phoebe': 1, ROVER: 1}, roster, MODE_TOWER,
+                                       PlanOptions(rover_form=form))
+            self.assertEqual(team.entry.rover_form, form)
 
     def test_tower_fills_floors(self):
         roster = self.no_rover('Jinhsi', 'Zhezhi', 'Changli')  # 没有辅助, 凑不出主C+副C+辅助

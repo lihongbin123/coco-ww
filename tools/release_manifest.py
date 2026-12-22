@@ -42,12 +42,19 @@ def build_manifest(commit):
     return {"format": 1, "version": version, "commit": commit, "files": files}
 
 
+def short_subject(subject):
+    """提交标题只留冒号前那句概括, 冒号后的细节不进发版说明; 「fix: xxx」这种前缀去掉再取。"""
+    text = re.sub(r"^[a-z]+(\([^)]*\))?!?:\s+", "", subject.strip())
+    return re.split(r"：|:\s", text, maxsplit=1)[0].strip() or text
+
+
 def change_lines(prev_tag, commit):
-    """上一版到这一版的提交标题, 去掉只改版本号的提交 (标题就是 vX.Y.Z)。"""
+    """上一版到这一版的提交标题 (只留概括), 去掉只改版本号的提交 (标题就是 vX.Y.Z)。"""
     if not prev_tag:
         return []
     subjects = git("log", "--no-merges", "--format=%s", f"{prev_tag}..{commit}").splitlines()
-    return [s for s in subjects if s.strip() and not re.fullmatch(r"v\d+(\.\d+)*", s.strip())]
+    return [short_subject(s) for s in subjects
+            if s.strip() and not re.fullmatch(r"v\d+(\.\d+)*", s.strip())]
 
 
 def _major(version):

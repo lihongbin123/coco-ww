@@ -13,6 +13,7 @@ from src import text_white_color
 from src.char import BaseChar
 from src.char.BaseChar import SwitchPriority, dot_color, CharPerformTimeout  # noqa
 from src.char.CharFactory import (
+    DOUBT_SCORE,
     _find_registered_char,
     apply_team_char_classes,
     char_dict,
@@ -1432,6 +1433,7 @@ class BaseCombatTask(CombatCheck):
         if not in_team:
             return
         previous_char_identity = self._char_identity(self.chars)
+        old_chars = list(self.chars)
         # self.log_info('load chars')
         self.chars[0] = get_char_by_pos(self, self.get_box_by_name('box_char_1'), 0, safe_get(self.chars, 0))
         self.chars[1] = get_char_by_pos(self, self.get_box_by_name('box_char_2'), 1, safe_get(self.chars, 1))
@@ -1447,6 +1449,7 @@ class BaseCombatTask(CombatCheck):
                 self.chars = self.chars[:2]
                 logger.info(f'team size changed to 2')
 
+        self._drop_doubted_chars(old_chars)
         apply_team_char_classes(self, self.chars)
 
         for char in self.chars:
@@ -1474,6 +1477,16 @@ class BaseCombatTask(CombatCheck):
                 for c in self.chars:
                     self.log_info(self.tr('loaded chars success {c} {confidence}').format(c=c, confidence=c.confidence))
             return True
+
+    def _drop_doubted_chars(self, old_chars):
+        """别的位置明显换了人(分够高)就是换了队: 拿不准、先留着原来的人的那几格, 按这一帧最像的认。"""
+        pairs = [(old, new) for old, new in zip(old_chars, self.chars) if old is not None and new is not None]
+        if not any(new.char_name in char_names and new.char_name != old.char_name and new.confidence >= DOUBT_SCORE
+                   for old, new in pairs):
+            return
+        for index, char in enumerate(self.chars):
+            if getattr(char, 'slot_doubt', None):
+                self.chars[index] = get_char_by_pos(self, self.get_box_by_name(f'box_char_{index + 1}'), index, None)
 
     @staticmethod
     def _char_identity(chars):

@@ -14,10 +14,14 @@ import sys
 import tempfile
 import unittest
 
+import cv2
+import numpy as np
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ok import Box
 from src.task import BossBook
+from src.task.BaseWWTask import BookBar
 from src.task.FarmEchoTask import FarmEchoTask
 
 W, H = 2560, 1440
@@ -34,6 +38,7 @@ WEEKLY_REGIONS = [('瑝珑·梦州', ['定序诸理之律', '失坠困咎之庭'
                   ('索拉里斯之极·拉海洛', ['虚妄诞生之种', '星海迷途之扉']),
                   ('黎那汐塔', ['烬夜天启之章', '命途断章之轮', '彼世猩红之幕']),
                   ('瑝珑·今州', ['时序命定之争', '无冠巨像之心', '无序边境之火', '昔日咏叹之钟'])]
+WEEKLY_NAMES = [n for _, names in WEEKLY_REGIONS for n in names]  # 11 月的列表，没有 4.0 新出的
 EARLY = ['星海迷途之扉', '烬夜天启之章']
 
 
@@ -114,6 +119,7 @@ class FakeListTask(FarmEchoTask):
     width = W
     height = H
     game_lang = 'zh_CN'
+    frame = None  # 没有画面认不出滚动条，走滚轮
 
     @classmethod
     def make(cls, book, offset=0.0):
@@ -221,7 +227,7 @@ class EarlyAccessGroupTest(BookLearnSandbox):
     def test_every_weekly_clicks_its_own_row_after_group_inserted(self):
         plain = BookList(weekly_list())
         shifted = self.screenshot_book()
-        for target in BossBook.SEED_NAMES['zhange']:
+        for target in WEEKLY_NAMES:
             task_plain, name_plain = self.pick(plain, target)
             task, name = self.pick(shifted, target)
             self.assert_row(task, name, target, 'challenge' if target in EARLY else 'go')
@@ -341,7 +347,7 @@ class TopAreaChangesTest(BookLearnSandbox):
             banners, top = hint_lines(count)
             for early in ((), EARLY):
                 book = BookList(weekly_list(early=early), banners=banners, top=top)
-                for target in BossBook.SEED_NAMES['zhange']:
+                for target in WEEKLY_NAMES:
                     with self.subTest(hints=count, early=bool(early), target=target):
                         task, name = self.pick(book, target)
                         self.assert_row(task, name, target, 'challenge' if target in early else 'go')
@@ -415,6 +421,98 @@ class WheelPositionTest(BookLearnSandbox):
             task.click_book_target_by_name('zhange', '昔日咏叹之钟')
         self.assertIn('not found', str(ctx.exception))
         self.assertLessEqual(len(task.scrolls), 6)
+
+
+class FakeBarTask(FakeListTask):
+    """滚动条认得出、后台滚轮滚不动（鼠标不在列表上，2026-12-22 实机）：只能点滚动条翻。"""
+
+    def thumb(self):
+        track = self.BOOK_BAR_END - self.book.top
+        view = self.book.bottom - self.book.top
+        size = track * view / (view + self.book.max_offset)
+        return track, size, self.book.top + (track - size) * self.offset / self.book.max_offset
+
+    def _book_bar(self):
+        _, size, top = self.thumb()
+        return BookBar(top, top + size, self.book.top)
+
+    def scroll_relative(self, x, y, count):
+        self.scrolls.append(count)
+
+    def click_relative(self, x, y, *args, **kwargs):
+        assert x == self.BOOK_BAR_X
+        track, size, top = self.thumb()
+        if y > self.BOOK_BAR_LAST + 1e-6 or top <= y <= top + size:
+            return  # 轨道最底下那几像素、滑块自己身上：点了没反应
+        top = y if y < top else y - size
+        self.offset = min(1.0, max(0.0, (top - self.book.top) / (track - size))) * self.book.max_offset
+
+
+# 4.0 讨伐强敌（2026-12-22 实机）。主线没推完：新首领在最上面的「限时提前开放」里；推完那一组就没了，回到自己的地区
+QIANGDI_OLD_REGIONS = [('索拉里斯之极·拉海洛', ['无铭探索者', '海维夏', '炉芯机骸']),
+                       ('黎那汐塔', ['海之女', '伪作的神王', '芬莱克', '荣耀狮像', '叹息古龙', '罗蕾莱', '异构武装']),
+                       ('黑海岸', ['无归的谬误']),
+                       ('瑝珑·今州', ['无冠者', '朔雷之鳞', '云闪之鳞', '燎照之骑', '飞廉之猩', '哀声鸷', '无常凶鹭',
+                                  '辉萤军势', '聚械机偶'])]
+
+
+def list_40(category, story_done):
+    if category == 'zhange':
+        groups = [('新联邦' if story_done else '限时提前开放', ['划定时代之锚'])] + WEEKLY_REGIONS
+        return [item for title, names in groups for item in [header(title)] + [row(n, 'challenge') for n in names]]
+    groups = [('瑝珑·梦州', ['天傀劫煞', '万囮牢·朽躯'])] + QIANGDI_OLD_REGIONS
+    if story_done:
+        groups[1] = (groups[1][0], ['梦魇亚当·重锤'] + groups[1][1])
+        groups.insert(0, ('新联邦', ['刻托', '波莱莫斯']))
+    else:
+        groups[:0] = [('限时提前开放', ['刻托', '梦魇亚当·重锤']), ('新联邦', ['波莱莫斯'])]
+    return [item for title, names in groups
+            for item in [header(title)] + [row(n, 'go' if n == '波莱莫斯' else 'challenge', suffix='') for n in names]]
+
+
+class ScrollbarTest(BookLearnSandbox):
+    def test_every_boss_found_by_clicking_scrollbar_with_or_without_early_group(self):
+        for category in ('qiangdi', 'zhange'):
+            for story_done in (False, True):
+                book = BookList(list_40(category, story_done), banners=[('筛选查看各等级奖励', 0.142)], top=0.2)
+                for target in BossBook.SEED_NAMES[category]:
+                    for offset in (0.0, book.max_offset):
+                        with self.subTest(category=category, story_done=story_done, target=target, offset=offset):
+                            task = FakeBarTask.make(book, offset)
+                            name = task.click_book_target_by_name(category, target)
+                            self.assert_row(task, name, target)
+                            self.assertEqual(task.scrolls, [])
+        self.assertFalse(os.path.exists(BossBook.LEARNED_FILE))  # 分组标题没被当成新 Boss 记下来
+
+    def test_new_boss_anywhere_is_read_twice_and_learned(self):
+        items = list_40('qiangdi', True)
+        items.insert(len(items) // 2, row('新王之影', suffix=''))
+        task = FakeBarTask.make(BookList(items, top=0.2))
+        task.click_book_target_by_name('qiangdi', '聚械机偶')
+        self.assertIn('新王之影', BossBook.known_names('qiangdi'))
+
+    def test_not_found_stops_at_bottom(self):
+        task = FakeBarTask.make(BookList(list_40('qiangdi', False), top=0.2))
+        with self.assertRaises(Exception) as ctx:
+            task.click_book_target_by_name('qiangdi', '不存在的首领')
+        self.assertIn('聚械机偶', str(ctx.exception))
+
+    def test_read_bar_from_picture(self):
+        # 2K 实测的位置和灰度：滑块 215，细线比两边暗，两边从上往下越来越亮
+        for size in ((2560, 1440), (1920, 1080)):
+            for top, bottom, track in ((285, 451, 285), (668, 835, 286), (859, 1141, 364), (1100, 1267, 286)):
+                with self.subTest(size=size, top=top):
+                    picture = np.repeat(np.linspace(20, 170, H)[:, None], W, axis=1)
+                    picture[track:1240, 2490:2494] *= 0.6
+                    picture[top:bottom, 2488:2496] = 215
+                    picture = np.repeat(picture.astype(np.uint8)[:, :, None], 3, axis=2)
+                    task = object.__new__(type('PictureTask', (FarmEchoTask,), {'frame': None}))
+                    type(task).frame = cv2.resize(picture, size, interpolation=cv2.INTER_AREA)
+                    bar = task._book_bar()
+                    for got, want in zip(bar, (top, bottom, track)):
+                        self.assertAlmostEqual(got * H, want, delta=4)
+                    type(task).frame = np.zeros((size[1], size[0], 3), np.uint8)
+                    self.assertIsNone(task._book_bar())
 
 
 class FakeMenuTask(FarmEchoTask):

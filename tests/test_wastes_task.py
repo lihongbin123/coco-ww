@@ -19,7 +19,7 @@ from src.endgame.planner import WASTES_ENDLESS, WASTES_LOWER, WASTES_UPPER, Plan
 from src.task.BaseCombatTask import CharDeadException, NotInCombatException  # noqa: E402
 from src.task.TowerTask import TowerTask  # noqa: E402
 from src.endgame.tower_run import PAGE_WORLD, Page  # noqa: E402
-from src.task.WastesTask import WastesTask, exit_button  # noqa: E402
+from src.task.WastesTask import WastesTask, exit_button, merge_cards  # noqa: E402
 from src.task.arena_common import FAILED_SWITCH, StartCheck  # noqa: E402
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'wastes_pages_2560x1440.json')
@@ -426,6 +426,18 @@ EXIT_DIALOG = [ocr_box('退出确认', 595, 440),
                ocr_box('返回海墟', 773, 874), ocr_box('重新挑战', 1600, 876)]
 
 
+class MergeCardsTest(unittest.TestCase):
+    def test_selected_card_counted_once(self):
+        """列表最前面是两队现在的人(探卡时不点): 金框那张 list_cards 也可能数到, 只算一张, 不然按人数取前几张会少护住人。"""
+        selected = [(207, 500.0), (395, 503.0)]
+        listed = [(207, 506.0), (395, 506.0), (583, 506.0), (771, 506.0), (207, 820.0)]
+        grid = merge_cards(selected, listed)
+        self.assertEqual(grid, [(207, 500.0), (395, 503.0), (583, 506.0), (771, 506.0), (207, 820.0)])
+        # 两队 3 个人(2 个金框 + 另一队 1 个灰框)护住的就是前 3 张
+        self.assertEqual({(x, round(top / 40)) for x, top in grid[:3]}, {(207, 12), (395, 13), (583, 13)})
+        self.assertEqual(merge_cards([], listed[:2]), [(207, 506.0), (395, 506.0)])
+
+
 class LeaveArenaTest(unittest.TestCase):
     """场内没打成: esc 弹「退出确认」点「返回海墟」, 回地图重打这一层(一共 LEVEL_TRIES 次)。"""
 
@@ -448,6 +460,7 @@ class LeaveArenaTest(unittest.TestCase):
             screen['now'] = next(screens, 'other')
 
         task = SimpleNamespace(
+            reset_to_false=lambda reason='': calls.append('脱战'),
             send_key=press, wait_until=lambda condition, time_out=0: condition(),
             ocr=lambda *args, **kwargs: screen['now'] if isinstance(screen['now'], list) else [],
             in_team_and_world=lambda: screen['now'] == 'world', capture=lambda tag, always=False: calls.append(tag),
@@ -457,13 +470,16 @@ class LeaveArenaTest(unittest.TestCase):
         return task.leave_arena(), calls
 
     def test_leave_arena(self):
-        self.assertEqual(self.leave([EXIT_DIALOG]), (True, ['esc', ('click', '返回海墟', 874)]))
+        # 按 esc 前先记成脱战: 框挡住 HUD, sleep_check 不再当脱战抛出来
+        self.assertEqual(self.leave([EXIT_DIALOG]), (True, ['脱战', 'esc', ('click', '返回海墟', 874)]))
         # 12-21 实机: 刚进场按的 esc 游戏不理, 还在场内: 再按
-        self.assertEqual(self.leave(['world', EXIT_DIALOG]), (True, ['esc', 'esc', ('click', '返回海墟', 874)]))
-        self.assertEqual(self.leave([EXIT_DIALOG[:2]]), (False, ['esc', 'unknown_exit_dialog', 'esc']))  # 没读到按钮: 关掉
-        self.assertEqual(self.leave([[]]), (False, ['esc', 'unknown_exit_dialog', 'esc']))  # 弹了别的: 关掉, 不乱点
+        self.assertEqual(self.leave(['world', EXIT_DIALOG]),
+                         (True, ['脱战', 'esc', 'esc', ('click', '返回海墟', 874)]))
+        self.assertEqual(self.leave([EXIT_DIALOG[:2]]),  # 没读到按钮: 关掉
+                         (False, ['脱战', 'esc', 'unknown_exit_dialog', 'esc']))
+        self.assertEqual(self.leave([[]]), (False, ['脱战', 'esc', 'unknown_exit_dialog', 'esc']))  # 弹了别的: 关掉, 不乱点
         # 按了 3 下都还在场内: 不再按(再按弹出来的框就留在那了)
-        self.assertEqual(self.leave(['world'] * 3), (False, ['esc', 'esc', 'esc', 'unknown_exit_dialog']))
+        self.assertEqual(self.leave(['world'] * 3), (False, ['脱战', 'esc', 'esc', 'esc', 'unknown_exit_dialog']))
 
     def finish(self, outcome, kind, left, retry):
         calls = []
