@@ -31,6 +31,7 @@ QLabel[tone="danger"] {{ color: {danger}; }}
 QLabel[tone="warning"] {{ color: {warning}; }}
 QLabel[tone="success"] {{ color: {success}; }}
 QLabel[role="mono"] {{ font-family: {mono}; font-size: 12px; }}
+ChangeLogView {{ font-size: 16px; }}
 QLabel[role="kbd"] {{
     font-family: {mono}; font-size: 11px; font-weight: 500; color: {text_secondary};
     background: {control_hover}; border-radius: 4px; padding: 0 6px;
