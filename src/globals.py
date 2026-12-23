@@ -17,14 +17,28 @@ class Globals:
         self.mini_map_arrow = None
         self.logged_in = False
         self._shortcut_checked = False
+        self.key_bar = None
 
     def on_show_main_window(self, main_window):
+        self.create_key_bar()
         # 第一次打开 (老用户是更新到这一版后第一次打开) 在桌面建 coco-ww 快捷方式, 窗口出来以后再建
         if self._shortcut_checked:
             return
         self._shortcut_checked = True
         from PySide6.QtCore import QTimer
         QTimer.singleShot(1500, self.create_desktop_shortcut_once)
+
+    def create_key_bar(self):
+        # 换语言会重建主窗口, 悬浮按键框是另一个窗口, 只建一次
+        if self.key_bar is not None:
+            return
+        try:
+            from PySide6.QtWidgets import QApplication
+            from src.keybar.bar import KeyBar
+            self.key_bar = KeyBar(og.executor.global_config.get_config('Basic Options'))
+            QApplication.instance().aboutToQuit.connect(self.key_bar.dispose)
+        except Exception as e:
+            logger.error('悬浮按键框没建起来', e)
 
     def create_desktop_shortcut_once(self):
         from src import desktop_shortcut

@@ -6,11 +6,12 @@ from ok import Box, ConfigOption, Icon
 from ok.util.GlobalConfig import create_basic_options
 from src.foreground_input import Pynput, SendInput
 from src.game_launcher import get_game_launch_arguments
+from src.keybar import add_settings as add_key_bar_settings
 from src.task.process_feature import process_feature
 from src.task.task_icons import task_icon
 
 # coco-ww 自己的版本号; 程序底子是上游 ok-wuthering-waves v3.8.0 (ok-script 3.0.5b7), 之后的角色和功能适配自己做
-version = "v2.0.9"
+version = "v2.0.10"
 base_version = "v3.8.0"
 
 
@@ -129,6 +130,7 @@ def blur_area(width, height):
 
 
 basic_config_option = create_basic_options(enable_blur=True)
+add_key_bar_settings(basic_config_option)
 
 key_config_option = ConfigOption('Game Hotkey', {
     'Echo Key': 'q',
@@ -191,6 +193,8 @@ config = {
     'my_app': ['src.globals', 'Globals'],
     # 关于页「创建桌面快捷方式」按钮调的函数 (第一次打开会自动建一次, 见 src/desktop_shortcut.py)
     'desktop_shortcut': ['src.desktop_shortcut', 'create'],
+    # 日志页和连接弹窗的「导出日志」按钮: 按遇到的问题挑日志打包 (见 src/log_export.py)
+    'log_export': ['src.gui.LogExport', 'open_dialog'],
     'start_timeout': 120,  # default 60
     'wait_until_settle_time': 0,
     # required if using feature detection
@@ -264,8 +268,8 @@ config = {
     ],
     'about': """
     <p>
-    <strong>coco-ww</strong>: 基于开源项目 ok-wuthering-waves v3.8.0 裁剪, 只保留「刷 4C 声骸」和「自动战斗」
-    (含按 F 开战、角色代码/队伍工坊、跑轴记录), 不跟随上游自动更新。
+    <strong>coco-ww</strong>: 基于开源项目 ok-wuthering-waves v3.8.0 裁剪, 只做战斗: 自动战斗、刷 4C 声骸、
+    自动打本(逆境深塔/终焉矩阵/冥歌海墟), 带队伍工坊和跑轴复盘, 不跟随上游自动更新。
     </p>
     <p style="color:red;">
     <strong>本软件是免费开源的。</strong> 如果你被收费，请立即退款。

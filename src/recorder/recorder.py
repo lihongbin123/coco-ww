@@ -497,6 +497,7 @@ class Recorder:
             'plumb': src_root + 'combat' + os.sep,
             'scene': src_root + 'scene' + os.sep,
             'plugin': _norm(os.path.dirname(__file__)) + os.sep,
+            'keybar': src_root + 'keybar' + os.sep,
             'stdlib': _norm(os.path.dirname(os.__file__)) + os.sep,
         }
 
@@ -508,8 +509,8 @@ class Recorder:
             return 'skip'
         path = _norm(filename)
         paths = self._paths
-        if path.startswith(paths['plugin']):
-            return 'skip'
+        if path.startswith((paths['plugin'], paths['keybar'])):
+            return 'skip'  # 记录器自己和悬浮按键框套在外面的那一层
         if path.startswith(paths['ok']):
             return 'ok'
         if path.startswith(paths['char']):

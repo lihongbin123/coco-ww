@@ -195,6 +195,47 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(g.clock_shift(path), -8 * 3600)
 
 
+class LiveTest(unittest.TestCase):
+    """边打边读(悬浮按键框)。"""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.path = os.path.join(self.folder, g.LOG_NAME)
+        write_log(self.path, [line(-1, ask(A, 10, '开打前的')), line(0.1, ask(A, 11, '普攻1'))])
+        self.live = g.LiveLog(self.folder, WALL0)
+        self.addCleanup(lambda: self.live._file.close())
+
+    def write(self, text):
+        with open(self.path, 'ab') as f:
+            f.write(text.encode('utf-8').translate(ENC))
+
+    def read(self):
+        events, at = self.live.read()
+        return [event.get('n', event['k']) for event in events], at
+
+    def test_reads_what_is_new(self):
+        self.assertEqual(self.read(), (['开打前的', '普攻1'], 0.1))
+        self.assertEqual(self.read(), ([], None))
+        first, second = line(0.4, ask(A, 12, '普攻2')), line(0.5, '别的', module='UiManager')
+        self.write(first[:60])  # 一行只写了一半
+        self.assertEqual(self.read(), ([], None))
+        self.write(first[60:] + '\r\n' + second + '\r\n')
+        events, at = self.live.read()
+        self.assertEqual(([event['n'] for event in events], at), (['普攻2'], 0.5))
+        self.write(line(0.45, f'{A} BaseSkillComponent.DoSkillEnd [技能Id: 12][技能名: 普攻2]') + '\r\n')
+        self.read()
+        self.assertEqual(events[0]['d'], 0.05)
+
+    def test_goes_on_after_rotation(self):
+        self.write(line(0.6, ask(A, 12, '普攻2')) + '\r\n半行')
+        self.assertEqual(self.read(), (['开打前的', '普攻1', '普攻2'], 0.6))
+        os.truncate(self.path, 0)  # 写满了: 游戏抄走一份备份, 原地清空从头写
+        self.assertEqual(self.read(), ([], None))
+        self.write(line(0.8, ask(A, 13, '普攻3')) + '\r\n')
+        self.assertEqual(self.read(), (['普攻3'], 0.8))
+
+
 class ParseTest(unittest.TestCase):
     def setUp(self):
         lines = [(text[1:24], text) for text in fight_lines()]

@@ -21,6 +21,7 @@ from ok.ui.qt.kit.buttons import Button
 from ok.ui.qt.kit.inputs import ComboBox
 from ok.ui.qt.kit.labels import Label
 from ok.ui.qt.kit.theme import theme
+from ok.ui.qt.shell import diagnostics
 from ok.util.config import Config
 
 LOG_LINE_PATTERN = re.compile(
@@ -127,7 +128,9 @@ class LogHighlighter(QSyntaxHighlighter):
 
 
 class LogPage(QWidget):
-    def __init__(self, log_file=None, parent=None):
+    def __init__(self, log_file=None, parent=None, export=False):
+        """``export``: show the button that opens the app's log export dialog."""
+
         super().__init__(parent)
         self.setObjectName("LogPage")
         self.config = Config("log_window", {"level": "ALL", "filter_text": ""})
@@ -152,6 +155,10 @@ class LogPage(QWidget):
         self.tail_button = Button(QCoreApplication.translate("LogPage", "Jump to latest"), "chevron-down", "subtle")
         self.tail_button.clicked.connect(self.scroll_to_tail)
         self.tail_button.hide()
+        self.export_button = None
+        if export:
+            self.export_button = Button("导出日志", "export", "primary")
+            self.export_button.clicked.connect(lambda _=False: diagnostics.open_log_export(self.export_button))
 
         toolbar = QHBoxLayout()
         toolbar.setSpacing(8)
@@ -162,6 +169,8 @@ class LogPage(QWidget):
         toolbar.addWidget(self.tail_button)
         toolbar.addWidget(self.pause_button)
         toolbar.addWidget(self.clear_button)
+        if self.export_button is not None:
+            toolbar.addWidget(self.export_button)
 
         self.view = QPlainTextEdit()
         self.view.setObjectName("logView")

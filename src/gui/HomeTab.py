@@ -2,6 +2,7 @@
 
 - 右上角的「启动 F9」是整个识别的总开关 (跟其他页运行栏右边那个按钮是同一个);
   自动战斗卡片底下的开关只管自动战斗这一个任务, 不碰总开关
+- 自动战斗卡片上的小开关「悬浮按键框」和设置页「游戏」里的是同一个
 - 右卡分四个页签, 一次挑一个开打 (用户 12-09 定的: 三个本开放时间不一样, 不用连打);
   一次性任务同一时间只跑一个, 跑着的时候再点开始别的会排队。不管从哪儿开跑, 卡片都切到跑着的那个
 - 三个本的页签显示要打哪些层/哪个模式 (自动打本页和任务存的选项) 和上次打的结果 (src/endgame/last_runs.py)
@@ -28,6 +29,7 @@ from ok.ui.qt.kit.icons import icon as kit_icon
 from ok.ui.qt.kit.theme import FONT_FAMILY
 from ok.ui.qt.shell.run_bar import format_elapsed, game_display_name
 from ok.util.config import Config
+from src.keybar import SHOW
 
 logger = Logger.get_logger(__name__)
 
@@ -582,12 +584,9 @@ class Segmented(QWidget):
 class SwitchKnob(QWidget):
     """开关的样子, 只管画; 点击交给外面那一整行。"""
 
-    WIDTH = 40
-    HEIGHT = 22
-
-    def __init__(self, parent=None):
+    def __init__(self, height=22, parent=None):
         super().__init__(parent)
-        self.setFixedSize(self.WIDTH, self.HEIGHT)
+        self.setFixedSize(round(height * 1.8), height)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._on = False
 
@@ -600,11 +599,11 @@ class SwitchKnob(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        radius = self.HEIGHT / 2
+        radius = self.height() / 2
         painter.setBrush(QColor(ACCENT) if self._on else QColor(255, 255, 255, 46))
-        painter.drawRoundedRect(QRectF(0, 0, self.WIDTH, self.HEIGHT), radius, radius)
-        knob = self.HEIGHT - 6
-        x = self.WIDTH - 3 - knob if self._on else 3
+        painter.drawRoundedRect(QRectF(self.rect()), radius, radius)
+        knob = self.height() - 6
+        x = self.width() - 3 - knob if self._on else 3
         painter.setBrush(QColor(ON_ACCENT) if self._on else QColor(255, 255, 255, 210))
         painter.drawEllipse(QRectF(x, 3, knob, knob))
 
@@ -643,6 +642,30 @@ class ToggleRow(QPushButton):
         color = WHITE if on else TEXT_SECONDARY
         self.text.setStyleSheet(f'color: {color}; background: transparent; font-family: {FONT_FAMILY}; '
                                 'font-size: 15px; font-weight: 700;')
+
+
+class SmallToggle(QPushButton):
+    """卡片里小一号的开关: 左边写名字, 右边是开关, 点哪儿都算。"""
+
+    def __init__(self, title, parent=None):
+        super().__init__(parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(36)
+        self.setStyleSheet('QPushButton { background: rgba(255, 255, 255, 0.08); border: 0; border-radius: 10px; }'
+                           'QPushButton:hover { background: rgba(255, 255, 255, 0.14); }')
+        row = QHBoxLayout(self)
+        row.setContentsMargins(16, 0, 14, 0)
+        text = _label(title, 13, 400, 'rgba(255, 255, 255, 0.85)')
+        text.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.knob = SwitchKnob(18)
+        row.addWidget(text)
+        row.addStretch(1)
+        row.addWidget(self.knob)
+        self.on = False
+
+    def set_on(self, on):
+        self.on = on
+        self.knob.set_on(on)
 
 
 # --- 主页 -----------------------------------------------------------------------------
@@ -850,6 +873,10 @@ class HomeTab(QWidget):
         self.chip_row.addStretch(1)
         column.addLayout(self.chip_row)
         column.addStretch(1)
+        self.key_bar_toggle = SmallToggle('悬浮按键框')
+        self.key_bar_toggle.setToolTip('打的时候在游戏画面上显示按哪些键; 位置在设置页「游戏」里换')
+        self.key_bar_toggle.clicked.connect(self._on_key_bar_toggle)
+        column.addWidget(self.key_bar_toggle)
         # 只开关自动战斗这个任务; 整个识别启不启动看右上角的总开关
         self.combat_toggle = ToggleRow(46)
         self.combat_toggle.setToolTip('只开关自动战斗; 整个识别用右上角的「启动」')
@@ -1216,6 +1243,10 @@ class HomeTab(QWidget):
             self._combat_wanted = None
         return bool(task.enabled)
 
+    def _key_bar_config(self):
+        global_config = getattr(self._executor(), 'global_config', None)
+        return global_config.get_config('Basic Options') if global_config is not None else None
+
     def _refresh_combat(self, onetime):
         """onetime: 右卡正在跑的任务名 (没有是空的), 这时候是它在打。"""
         task = self._auto_task()
@@ -1242,6 +1273,10 @@ class HomeTab(QWidget):
             chip.setVisible(fits)
             if fits:
                 room -= width + self.chip_row.spacing()
+        key_bar = self._key_bar_config()
+        self.key_bar_toggle.setVisible(key_bar is not None)
+        if key_bar is not None:
+            self.key_bar_toggle.set_on(bool(key_bar.get(SHOW)))
         hotkey = self._hotkey()
         if in_combat and not onetime:
             self.live_title.setText('自动战斗 · 战斗中')
@@ -1438,6 +1473,13 @@ class HomeTab(QWidget):
             self._toast(str(e), 'danger')
         self.refresh()
         QTimer.singleShot(300, self.refresh)
+
+    def _on_key_bar_toggle(self):
+        self._key_bar_config()[SHOW] = not self.key_bar_toggle.on
+        self.refresh()
+        settings = getattr(getattr(og, 'main_window', None), 'setting_tab', None)
+        if settings is not None and settings.is_built():
+            settings.page().refresh_config(SHOW)
 
     def _on_onetime_action(self):
         """右卡的开始/停止: 管选中的这个页签的任务; 别的在跑时开始会排在它后面。"""
