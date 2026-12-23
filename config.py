@@ -268,8 +268,8 @@ config = {
     ],
     'about': """
     <p>
-    <strong>coco-ww</strong>: 基于开源项目 ok-wuthering-waves v3.8.0 裁剪, 只保留「刷 4C 声骸」和「自动战斗」
-    (含按 F 开战、角色代码/队伍工坊、跑轴记录), 不跟随上游自动更新。
+    <strong>coco-ww</strong>: 基于开源项目 ok-wuthering-waves v3.8.0 裁剪, 只做战斗: 自动战斗、刷 4C 声骸、
+    自动打本(逆境深塔/终焉矩阵/冥歌海墟), 带队伍工坊和跑轴复盘, 不跟随上游自动更新。
     </p>
     <p style="color:red;">
     <strong>本软件是免费开源的。</strong> 如果你被收费，请立即退款。

@@ -26,6 +26,12 @@
   <strong>队伍代码工坊：</strong><a href="https://github.com/wk321425/coco-ww-char-code">wk321425/coco-ww-char-code</a>
   &nbsp;·&nbsp;
   <strong>做轴手册（AI skill）：</strong><a href="https://github.com/wk321425/okww-axis">wk321425/okww-axis</a>
+  &nbsp;·&nbsp;
+  <strong>Q 群：</strong><a href="https://qm.qq.com/q/yoZ8KZ6EpM">1085969400</a>
+</p>
+
+<p align="center">
+  <img src="docs/images/home.jpg" width="800" alt="coco-ww 首页：左边自动战斗，右边刷 4C / 深塔 / 矩阵 / 海墟"/>
 </p>
 
 ---
@@ -62,6 +68,10 @@
 
 在「自动打本」页点一遍自己有的角色、填好共鸣链，程序推荐配队，一键编队、开打、看结算，再接着打下一层或下一队。
 
+<p align="center">
+  <img src="docs/images/endgame.jpg" width="800" alt="自动打本页：海墟的推荐配队"/>
+</p>
+
 * **推荐配队**：从工坊、本地和内置的队伍里挑，轮椅轴优先。每一格都能自己换队、换轴；本地没有的轴点「下载要用的轴」，不会动正在用的队伍代码。
 * **逆境深塔**：打深境区，按每个人剩的疲劳排队，满印记的层自动跳过。
 * **终焉矩阵**：一队队挑人、选增幅回路，打到疲劳用完，也可以设「总分到 N 停」。
@@ -87,6 +97,10 @@
 * 队伍列表显示游戏内头像，三个角色按 主C → 副C → 辅助 排序。
 
 ### 6. 跑轴记录与复盘
+
+<p align="center">
+  <img src="docs/images/review.jpg" width="800" alt="跑轴复盘页：画面、此刻的读屏和整局时间线"/>
+</p>
 
 * 「跑轴记录」任务把每一局的切人、按键、读屏结果和画面按时间存到 `logs/axis_runs/`。也能切成「人为操作」，记自己手打的一局。
 * 「跑轴复盘」页边放画面边看时间线：第几圈、谁在场、按了什么，能慢放、按事件跳，比平时慢的圈标红。
