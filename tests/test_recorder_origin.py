@@ -21,6 +21,7 @@ TEAM = str(ROOT / 'configs' / 'custom_teams' / 'Brant__Changli__Lupa' / 'Changli
 MACROKIT = str(ROOT / 'src' / 'combat' / 'MacroKit.py')
 COMBAT_CHECK = str(ROOT / 'src' / 'combat' / 'CombatCheck.py')
 BASE_CHAR = str(ROOT / 'src' / 'char' / 'BaseChar.py')
+KEY_BAR = str(ROOT / 'src' / 'keybar' / 'watch.py')
 
 
 def layer(filename, name):
@@ -63,6 +64,7 @@ class RecorderOriginTest(unittest.TestCase):
         self.assertEqual('base', classify(BASE_CHAR))
         self.assertEqual('plumb', classify(COMBAT_CHECK))
         self.assertEqual('char', classify(TEAM))
+        self.assertEqual('skip', classify(KEY_BAR))  # 悬浮按键框套的那一层不算经由
 
     def test_con_read_through_macrokit_is_kept(self):
         # 长离 (持宏) 的循环轴: run_loop_body -> loop_1_pass -> MacroKit.con_wait -> con_now -> BaseChar.get_current_con

@@ -6,6 +6,7 @@ from ok import Box, ConfigOption, Icon
 from ok.util.GlobalConfig import create_basic_options
 from src.foreground_input import Pynput, SendInput
 from src.game_launcher import get_game_launch_arguments
+from src.keybar import add_settings as add_key_bar_settings
 from src.task.process_feature import process_feature
 from src.task.task_icons import task_icon
 
@@ -129,6 +130,7 @@ def blur_area(width, height):
 
 
 basic_config_option = create_basic_options(enable_blur=True)
+add_key_bar_settings(basic_config_option)
 
 key_config_option = ConfigOption('Game Hotkey', {
     'Echo Key': 'q',

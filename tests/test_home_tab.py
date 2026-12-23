@@ -5,6 +5,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -278,6 +279,37 @@ class HomeTabWidgetTest(unittest.TestCase):
                 tab.deleteLater()
             finally:
                 Config.config_folder = old
+
+    def test_key_bar_switch_is_the_one_in_settings(self):
+        from ok.util.config import Config
+        from ok.util.GlobalConfig import GlobalConfig, create_basic_options
+        from src.keybar import SHOW, add_settings
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(Config, 'config_folder', folder):
+            combat = SimpleNamespace(name='自动战斗', config={}, info={}, enabled=False, paused=False, running=False)
+            settings = mock.Mock()
+            executor = SimpleNamespace(current_task=None, get_task_by_class=lambda cls: combat if cls.__name__ == 'AutoCombatTask' else None,
+                                       waiting_for_task=lambda task: None)
+            tab = home.HomeTab()
+            tab.executor = executor
+            tab.refresh()
+            self.assertTrue(tab.key_bar_toggle.isHidden())
+            basic = create_basic_options()
+            add_settings(basic)
+            executor.global_config = GlobalConfig([basic])
+            config = executor.global_config.get_config(basic)
+            tab.refresh()
+            self.assertFalse(tab.key_bar_toggle.isHidden())
+            self.assertFalse(tab.key_bar_toggle.on)
+            with mock.patch.object(home.og, 'main_window', SimpleNamespace(setting_tab=settings, run_bar=None), create=True):
+                tab.key_bar_toggle.click()
+            self.assertTrue(config[SHOW])
+            self.assertTrue(tab.key_bar_toggle.on)
+            self.assertFalse(combat.enabled)  # 不碰自动战斗自己的开关
+            settings.page().refresh_config.assert_called_once_with(SHOW)
+            config[SHOW] = False  # 在设置页关的
+            tab.refresh()
+            self.assertFalse(tab.key_bar_toggle.on)
+            tab.deleteLater()
 
 
 if __name__ == '__main__':

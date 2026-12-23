@@ -169,6 +169,13 @@ class SettingsPage(QWidget):
                 self.scroll_to(section)
                 return
 
+    def refresh_config(self, key) -> None:
+        """Show the current values of the section holding ``key`` after another page changed it."""
+        for section in self.sections:
+            if section.has_key(key):
+                for form in section.forms:
+                    form.update_config()
+
     def _sync_anchor(self, value: int) -> None:
         bar = self.scroll.verticalScrollBar()
         if value >= bar.maximum() and self.anchors:
